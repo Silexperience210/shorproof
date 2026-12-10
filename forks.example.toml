@@ -7,8 +7,10 @@
 [forks]
 bip119 = true   # OP_CHECKTEMPLATEVERIFY
 bip348 = true   # OP_CHECKSIGFROMSTACK
+bip360 = true   # P2MR outputs (no key path; secp256k1 tapscript leaves allowed)
 
 [activation]
 # Block height from which each rule is enforced.
 bip119 = 0
 bip348 = 0
+bip360 = 0

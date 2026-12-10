@@ -5,10 +5,12 @@
 //! [forks]
 //! bip119 = true   # OP_CHECKTEMPLATEVERIFY
 //! bip348 = true   # OP_CHECKSIGFROMSTACK
+//! bip360 = true   # P2MR outputs
 //!
 //! [activation]
 //! bip119 = 0      # height from which the rule is enforced
 //! bip348 = 0
+//! bip360 = 0
 //! ```
 //!
 //! Both default to **off**: an unconfigured node behaves exactly like today's
@@ -27,6 +29,9 @@ pub struct Forks {
     /// BIP-348 OP_CHECKSIGFROMSTACK.
     #[serde(default)]
     pub bip348: bool,
+    /// BIP-360 Pay-to-Merkle-Root outputs.
+    #[serde(default)]
+    pub bip360: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -36,6 +41,8 @@ pub struct Activation {
     pub bip119: u32,
     #[serde(default)]
     pub bip348: u32,
+    #[serde(default)]
+    pub bip360: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -61,6 +68,9 @@ impl Config {
         }
         if self.forks.bip348 && height >= self.activation.bip348 {
             f |= flags::CHECKSIGFROMSTACK;
+        }
+        if self.forks.bip360 && height >= self.activation.bip360 {
+            f |= flags::P2MR;
         }
         f
     }

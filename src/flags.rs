@@ -40,6 +40,11 @@ pub const DISCOURAGE_CHECKTEMPLATEVERIFY: Flags = 1 << 23;
 pub const CHECKSIGFROMSTACK: Flags = 1 << 24;
 /// Policy: reject any use of OP_CHECKSIGFROMSTACK (pre-activation).
 pub const DISCOURAGE_CHECKSIGFROMSTACK: Flags = 1 << 25;
+/// BIP-360 consensus rule: witness v2 32-byte programs are P2MR outputs
+/// (tapscript Merkle tree, no key path). Before activation they are
+/// anyone-can-spend, and today's policy already refuses them through
+/// DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM.
+pub const P2MR: Flags = 1 << 26;
 
 /// Name ↔ flag table (names as used in Core's JSON vectors).
 pub const NAMES: &[(&str, Flags)] = &[
@@ -84,6 +89,7 @@ pub const NAMES: &[(&str, Flags)] = &[
     ),
     ("CHECKSIGFROMSTACK", CHECKSIGFROMSTACK),
     ("DISCOURAGE_CHECKSIGFROMSTACK", DISCOURAGE_CHECKSIGFROMSTACK),
+    ("P2MR", P2MR),
 ];
 
 /// Parse a comma-separated flag list (`"P2SH,WITNESS"`, `"NONE"` or `""`).

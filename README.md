@@ -11,6 +11,13 @@ interpreter and adds the two soft forks requested by the
 |-----|--------|-------|--------|
 | [119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki) | `OP_CHECKTEMPLATEVERIFY` (was `OP_NOP4`, `0xb3`) | all script versions | `[forks] bip119` |
 | [348](https://github.com/bitcoin/bips/blob/master/bip-0348.md) | `OP_CHECKSIGFROMSTACK` (was `OP_SUCCESS204`, `0xcc`) | tapscript only | `[forks] bip348` |
+| [360](https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki) | P2MR outputs: witness v2, tapscript tree, **no key path** | new output type | `[forks] bip360` |
+
+P2MR keeps nothing quantum-attackable in the UTXO set, and its leaves are
+ordinary tapscript. A leaf can still be `<secp256k1 key> OP_CHECKSIG`, which
+is the "keep secp256k1 available" position, and CTV and CSFS work inside P2MR
+leaves too. One output can hold a secp256k1 path, a CTV path and a
+CTV+CSFS path (see `tests/p2mr.rs`).
 
 Each fork is a separate switch with its own activation height, like
 libbitcoin's [`[forks]` section](https://libbitcoin.org/configuration/forks.html).
@@ -44,7 +51,9 @@ flag bits here so they can be enabled independently or together.
 | `sighash.json` (legacy sighash) | 500 | Core |
 | BIP-119 `ctvhash.json` (template hashes) | 400 | bitcoin/bips |
 | BIP-340 vectors run through `OP_CHECKSIGFROMSTACK` | 19 | bitcoin/bips |
-| Crate tests (CSFS rules, sigops budget, CTV+CSFS, config) | 10 | this repo |
+| BIP-360 construction (trees, roots, `bc1z` addresses, control blocks) | 13 trees | bitcoin/bips |
+| BIP-360 spends: valid inputs / sighashes / invalid spends (exact error) | 12 / 10 / 11 | bitcoin/bips |
+| Crate tests (CSFS rules, sigops budget, CTV+CSFS, P2MR bag, config) | 11 | this repo |
 
 The harness re-implements Core's `transaction_tests.cpp` and
 `script_tests.cpp`, including the checks that the listed flags are maximal and
@@ -57,7 +66,10 @@ signature, or skipped the sigops budget, would still pass all of Core's JSON
 vectors. The crate tests close that gap. Eight bugs were injected on purpose
 (CSFS accepting any signature, no sigops budget, hashing the message, CSFS
 allowed in segwit v0, CTV ignoring scriptSigs or the input index, and two
-activation bugs). The test suite catches all eight.
+activation bugs). The test suite catches all eight. Five more were injected
+into P2MR: no control-byte low-bit check, an annex allowed with two elements,
+depth 129, the annex left out of the sighash, and unknown leaf versions
+failing. All five are caught.
 
 ### Differential fuzzing against Bitcoin Core
 
@@ -71,7 +83,7 @@ sources), and any disagreement is reported:
 cd diff && cargo run --release -- 1500000 2
 ```
 
-Result so far: 6.2 million cases, **0 disagreements**. As a check, an injected
+Result so far: 7.2 million cases, **0 disagreements**. As a check, an injected
 off-by-one in `OP_WITHIN` is caught within 300k cases.
 (libbitcoinconsensus has no CTV/CSFS, so this checks the "forks off" baseline.)
 
@@ -86,9 +98,11 @@ let cfg = Config::from_toml(r#"
     [forks]
     bip119 = true
     bip348 = true
+    bip360 = true
     [activation]
     bip119 = 0
     bip348 = 0
+    bip360 = 0
 "#)?;
 verify_transaction(&tx, &spent_outputs, cfg.consensus_flags(height))?; // block validity
 verify_transaction(&tx, &spent_outputs, cfg.policy_flags(height))?;    // mempool policy
@@ -100,6 +114,7 @@ verify_transaction(&tx, &spent_outputs, cfg.policy_flags(height))?;    // mempoo
 $ opbag ctv-hash <tx-hex> [input-index]
 $ opbag verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.toml] [--height N] [--policy]
 $ opbag flags --config forks.toml
+$ opbag p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...   # P2MR address + control blocks
 ```
 
 Example with a bare-CTV vector from Core PR #31989:
@@ -131,6 +146,16 @@ INVALID: input 0: TEMPLATE_MISMATCH
   `DISCOURAGE_OP_SUCCESS` flags cover these opcodes.
 * After activation, CTV arguments that are not 32 bytes stay NOP-like for
   future template types, and policy keeps them non-standard.
+* **P2MR** follows BIP-360's "Script Validation" text literally: at least
+  two witness elements, an annex only with three or more, control block
+  `1 + 32m` with `m ≤ 128`, and the control byte's low bit set to 1. The
+  leaf runs under BIP-342 rules with the BIP-342 sighash. Core has no P2MR
+  error codes, so the two new failures are named `P2MR_WITNESS_TOO_SHORT`
+  and `P2MR_INVALID_CONTROL_BYTE`. Before activation, witness v2 stays
+  anyone-can-spend, and today's policy refuses to relay it.
+* **Not included:** the SHRINCS / P-521 leaf versions from the Delving
+  "cryptography upgrade" design. There are no BIP drafts or vectors for them
+  yet. P2MR is the base layer they would plug into.
 
 ## What this is not (yet)
 
@@ -153,8 +178,10 @@ developers). Test vectors are from Bitcoin Core and bitcoin/bips.
 ### En bref (FR)
 
 Moteur de script Bitcoin en Rust : c'est l'interpréteur de Bitcoin Core porté,
-plus CTV (BIP-119) et CSFS (BIP-348). Chacun s'active séparément dans la
-section `[forks]`, et les deux sont désactivés par défaut. Il passe les 3 782
-vecteurs officiels de Core et des BIP. Il a aussi tourné sur 6,2 millions de
-cas aléatoires comparés à l'interpréteur de Core, sans aucune divergence.
-C'est expérimental : à utiliser uniquement sur regtest ou signet.
+plus CTV (BIP-119), CSFS (BIP-348) et les sorties P2MR (BIP-360, sans clé
+exposée, avec secp256k1 toujours utilisable dans les feuilles). Chacun
+s'active séparément dans la section `[forks]`, et tous sont désactivés par
+défaut. Il passe tous les vecteurs officiels de Core et des BIP. Il a aussi
+tourné sur 7,2 millions de cas aléatoires comparés à l'interpréteur de Core,
+sans aucune divergence. C'est expérimental : à utiliser uniquement sur regtest
+ou signet.

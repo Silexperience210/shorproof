@@ -1254,6 +1254,82 @@ fn verify_taproot_commitment(control: &[u8], program: &[u8], leaf_hash: &[u8; 32
     p.tweak_add_check(&q, parity, tweak)
 }
 
+/// Fold a tapleaf hash up a Merkle path (32-byte nodes), BIP-341 style.
+fn merkle_root_from_path(leaf_hash: [u8; 32], path: &[u8]) -> [u8; 32] {
+    path.chunks_exact(TAPROOT_CONTROL_NODE_SIZE)
+        .fold(leaf_hash, |k, node| tapbranch_hash(&k, node))
+}
+
+/// BIP-360 "Script Validation", step by step. The leaf is then executed with
+/// BIP-342 rules: secp256k1 Schnorr CHECKSIG works, and so do CTV and CSFS
+/// when their own switches are on.
+fn verify_p2mr(
+    witness: &[Valtype],
+    program: &[u8],
+    flags: Flags,
+    checker: &Checker,
+    execdata: &mut ExecData,
+) -> Res {
+    let is_annex = |e: &Valtype| !e.is_empty() && e[0] == ANNEX_TAG;
+    // "Fail if the witness stack does not have two or more elements."
+    if witness.is_empty() {
+        return Err(ScriptError::WitnessProgramWitnessEmpty);
+    }
+    if witness.len() < 2 {
+        return Err(ScriptError::P2mrWitnessTooShort);
+    }
+    // "Fail if the witness stack has exactly two elements and the first byte of
+    //  the last element is 0x50."
+    let mut stack: &[Valtype] = witness;
+    if is_annex(&stack[stack.len() - 1]) {
+        if stack.len() == 2 {
+            return Err(ScriptError::P2mrWitnessTooShort);
+        }
+        let mut ser = Vec::new();
+        sighash::ser_string(&mut ser, &stack[stack.len() - 1]);
+        execdata.annex_hash = Some(sha256::Hash::hash(&ser).to_byte_array());
+        stack = &stack[..stack.len() - 1];
+    }
+    // At least two elements remain (three or more before removing an annex).
+    let control = &stack[stack.len() - 1];
+    let script = &stack[stack.len() - 2];
+    let stack = &stack[..stack.len() - 2];
+
+    // Control block: 1 + 32*m bytes, 0 <= m <= 128.
+    if control.is_empty()
+        || control.len() > 1 + TAPROOT_CONTROL_NODE_SIZE * TAPROOT_CONTROL_MAX_NODE_COUNT
+        || !(control.len() - 1).is_multiple_of(TAPROOT_CONTROL_NODE_SIZE)
+    {
+        return Err(ScriptError::TaprootWrongControlSize);
+    }
+    // "the last bit of c[0] is unused and must be 1."
+    if control[0] & 1 != 1 {
+        return Err(ScriptError::P2mrInvalidControlByte);
+    }
+    let leaf_version = control[0] & TAPROOT_LEAF_MASK;
+    let leaf_hash = tapleaf_hash(leaf_version, script);
+    if merkle_root_from_path(leaf_hash, &control[1..]) != program {
+        return Err(ScriptError::WitnessProgramMismatch);
+    }
+    execdata.tapleaf_hash = Some(leaf_hash);
+    if leaf_version == TAPROOT_LEAF_TAPSCRIPT {
+        execdata.validation_weight_left =
+            Some(witness_stack_serialized_size(witness) as i64 + VALIDATION_WEIGHT_OFFSET);
+        return execute_witness_script(
+            stack,
+            script,
+            flags,
+            SigVersion::Tapscript,
+            checker,
+            execdata,
+        );
+    }
+    if flags & flags::DISCOURAGE_UPGRADABLE_TAPROOT_VERSION != 0 {
+        return Err(ScriptError::DiscourageUpgradableTaprootVersion);
+    }
+    Ok(())
+}
+
 fn verify_witness_program(
     witness: &[Valtype],
     witversion: u8,
@@ -1356,6 +1432,8 @@ fn verify_witness_program(
             }
             Ok(())
         }
+    } else if witversion == 2 && program.len() == 32 && !is_p2sh && flags & flags::P2MR != 0 {
+        verify_p2mr(witness, program, flags, checker, &mut execdata)
     } else if !is_p2sh && is_pay_to_anchor(witversion, program) {
         Ok(())
     } else {

@@ -5,6 +5,7 @@
 //! opbag verify --tx <tx-hex> --spent <scriptpubkey-hex>:<sats> [--spent ...]
 //!              [--config forks.toml] [--height N] [--policy]
 //! opbag flags [--config forks.toml] [--height N]
+//! opbag p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...
 //! ```
 
 use std::process::ExitCode;
@@ -23,8 +24,9 @@ USAGE:
   opbag ctv-hash <tx-hex> [input-index]
   opbag verify --tx <tx-hex> --spent <spk-hex>:<sats> [--spent ...] [--config FILE] [--height N] [--policy]
   opbag flags [--config FILE] [--height N]
+  opbag p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...   (BIP-360 output from tapscript leaves)
 
-Without --config, both forks are OFF (today's Bitcoin rules)."
+Without --config, every fork is OFF (today's Bitcoin rules)."
     );
     ExitCode::from(2)
 }
@@ -130,6 +132,33 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 "bare CTV scriptPubKey: {}",
                 hexe(&opbag::ctv::bare_ctv_script(&h))
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        "p2mr" => {
+            let mut hrp = bitcoin::address::KnownHrp::Mainnet;
+            let mut leaves = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                if a == "--hrp" {
+                    hrp = match it.next().map(String::as_str) {
+                        Some("bc") => bitcoin::address::KnownHrp::Mainnet,
+                        Some("tb") => bitcoin::address::KnownHrp::Testnets,
+                        Some("bcrt") => bitcoin::address::KnownHrp::Regtest,
+                        other => return Err(format!("unknown --hrp {other:?}")),
+                    };
+                } else {
+                    leaves.push(opbag::p2mr::Tree::leaf(hexd(a)?));
+                }
+            }
+            let tree =
+                opbag::p2mr::Tree::balanced(leaves).ok_or("give at least one leaf script")?;
+            let root = tree.hash();
+            println!("merkle root:  {}", hexe(&root));
+            println!("scriptPubKey: {}", hexe(&opbag::p2mr::script_pubkey(&root)));
+            println!("address:      {}", opbag::p2mr::address(&root, hrp));
+            for ((_, script), cb) in tree.leaves().iter().zip(tree.control_blocks()?) {
+                println!("leaf {}\n  control block {}", hexe(script), hexe(&cb));
+            }
             Ok(ExitCode::SUCCESS)
         }
         "flags" => {

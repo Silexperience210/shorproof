@@ -57,6 +57,10 @@ pub enum ScriptError {
     SigFindAndDelete,
     /// BIP-119: the template hash on the stack does not match the spending transaction.
     TemplateMismatch,
+    /// BIP-360: fewer than two witness elements (annex excluded).
+    P2mrWitnessTooShort,
+    /// BIP-360: the low bit of the control byte must be 1.
+    P2mrInvalidControlByte,
 }
 
 impl ScriptError {
@@ -118,6 +122,8 @@ impl ScriptError {
             OpCodeSeparator => "OP_CODESEPARATOR",
             SigFindAndDelete => "SIG_FINDANDDELETE",
             TemplateMismatch => "TEMPLATE_MISMATCH",
+            P2mrWitnessTooShort => "P2MR_WITNESS_TOO_SHORT",
+            P2mrInvalidControlByte => "P2MR_INVALID_CONTROL_BYTE",
         }
     }
 
@@ -183,6 +189,8 @@ const ALL: &[ScriptError] = {
         OpCodeSeparator,
         SigFindAndDelete,
         TemplateMismatch,
+        P2mrWitnessTooShort,
+        P2mrInvalidControlByte,
     ]
 };
 
