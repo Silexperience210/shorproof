@@ -49,8 +49,9 @@ SHRINCS is stateful for small signatures, with a stateless fallback:
 | SHRINCS stateful, leaf at depth *d* | 548 + 16(*d*−1) | 17–22 µs | 150 + *d* |
 | SHRINCS stateless (state lost or exhausted) | 5 777 | ~110 µs | 1 500 |
 
-(`cargo run --release --example shrincs_bench`.) Stateless signatures exceed
-the 520-byte element limit. That is why leaf 0xc2 raises it to 6 000.
+(`cargo run --release --example shrincs_bench`.) Every SHRINCS signature,
+even the smallest (549 bytes with its hash_type), exceeds today's 520-byte
+element limit. That is why leaf 0xc2 raises it to 6 000.
 
 ## How it is checked
 
