@@ -61,6 +61,7 @@ element limit. That is why leaf 0xc2 raises it to 6 000.
 |---|---:|---|
 | **SHRINCS `keygen.csv` / `signatures_valid.csv`**, rebuilt byte for byte and matched against the official SHA-256 fingerprints | 6 keys / 6 signatures | SHRINCS repo @ `4a01ad5` |
 | **CHECKSIGMUX + SHRINCS end-to-end spends** (stateful, stateless, hybrid, 1-of-2, CTV, activation, policy, 6000-byte limit, sigops budget) | 8 tests | this repo |
+| **Shareable CHECKSIGMUX vectors** `tests/data/checksigmux/vectors.json`: signed transactions + flags + expected result, for other implementations (the drafts list theirs as TBD) | 24 cases | this repo |
 | BIP-360 construction (trees, roots, `bc1z` addresses, control blocks) | 13 trees | bitcoin/bips |
 | BIP-360 spends: valid inputs / sighashes / invalid spends (exact error) | 12 / 10 / 11 | bitcoin/bips |
 | `script_tests.json` (CTV branch / CSFS branch) | 1 210 / 1 211 | Core PRs #31989 / #32247 |
@@ -183,8 +184,9 @@ $ shorproof ctv-hash <tx-hex> [input-index]
   does not have.
 * **P-521**, the second signature in the Delving "cryptography upgrade"
   design. It needs its own 0xc2 flag and a BIP.
-* **Shared test vectors** for CHECKSIGMUX. The drafts have none yet. The
-  end-to-end tests here are written so they could become some.
+* **Upstreaming the vectors.** `tests/data/checksigmux/vectors.json` could be
+  offered to the pqc-workgroup drafts, once the SHRINCS flag byte and cost
+  are settled there.
 
 ## License
 
