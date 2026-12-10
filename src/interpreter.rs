@@ -1,0 +1,1472 @@
+//! Script interpreter: a line-by-line port of Bitcoin Core's `interpreter.cpp`
+//! (legacy, P2SH, segwit v0, taproot key path and tapscript), with the two
+//! soft forks from the ctv-csfs.com letter merged in:
+//!
+//! * BIP-119 `OP_CHECKTEMPLATEVERIFY` (OP_NOP4), behind [`flags::CHECKTEMPLATEVERIFY`]
+//! * BIP-348 `OP_CHECKSIGFROMSTACK` (OP_SUCCESS204, tapscript only), behind
+//!   [`flags::CHECKSIGFROMSTACK`]
+//!
+//! With both flags off, behaviour is that of today's Bitcoin Core.
+
+use bitcoin::Transaction;
+use bitcoin::hashes::{Hash, hash160, ripemd160, sha1, sha256, sha256d};
+use secp256k1::{Message, Parity, PublicKey, Scalar, XOnlyPublicKey, ecdsa, schnorr};
+
+use crate::error::ScriptError;
+use crate::flags::{self, Flags};
+use crate::opcodes::*;
+use crate::script::*;
+use crate::sighash::{self, TaprootSpend, TxData, tagged_hash};
+
+type Valtype = Vec<u8>;
+type Stack = Vec<Valtype>;
+type Res = Result<(), ScriptError>;
+
+pub const VALIDATION_WEIGHT_PER_SIGOP_PASSED: i64 = 50;
+pub const VALIDATION_WEIGHT_OFFSET: i64 = 50;
+pub const ANNEX_TAG: u8 = 0x50;
+pub const TAPROOT_LEAF_MASK: u8 = 0xfe;
+pub const TAPROOT_LEAF_TAPSCRIPT: u8 = 0xc0;
+pub const TAPROOT_CONTROL_BASE_SIZE: usize = 33;
+pub const TAPROOT_CONTROL_NODE_SIZE: usize = 32;
+pub const TAPROOT_CONTROL_MAX_NODE_COUNT: usize = 128;
+pub const TAPROOT_CONTROL_MAX_SIZE: usize =
+    TAPROOT_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * TAPROOT_CONTROL_MAX_NODE_COUNT;
+
+const SEQUENCE_FINAL: u32 = 0xffff_ffff;
+const SEQUENCE_LOCKTIME_DISABLE_FLAG: i64 = 1 << 31;
+const SEQUENCE_LOCKTIME_TYPE_FLAG: i64 = 1 << 22;
+const SEQUENCE_LOCKTIME_MASK: i64 = 0x0000_ffff;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigVersion {
+    Base,
+    WitnessV0,
+    Taproot,
+    Tapscript,
+}
+
+/// Core's `ScriptExecutionData`.
+#[derive(Debug, Clone)]
+pub struct ExecData {
+    pub codeseparator_pos: u32,
+    pub tapleaf_hash: Option<[u8; 32]>,
+    pub annex_hash: Option<[u8; 32]>,
+    pub validation_weight_left: Option<i64>,
+}
+
+impl Default for ExecData {
+    fn default() -> Self {
+        ExecData {
+            codeseparator_pos: 0xffff_ffff,
+            tapleaf_hash: None,
+            annex_hash: None,
+            validation_weight_left: None,
+        }
+    }
+}
+
+/// Everything signature, locktime and template checks need about the spend.
+pub struct Checker<'a> {
+    pub tx: &'a Transaction,
+    pub n_in: usize,
+    pub amount: i64,
+    pub txdata: &'a TxData,
+}
+
+fn pubkey_len_from_header(h: u8) -> usize {
+    match h {
+        2 | 3 => 33,
+        4 | 6 | 7 => 65,
+        _ => 0,
+    }
+}
+
+impl Checker<'_> {
+    fn verify_ecdsa(sig_der: &[u8], pubkey: &[u8], sighash: [u8; 32]) -> bool {
+        let Ok(pk) = PublicKey::from_slice(pubkey) else {
+            return false;
+        };
+        let Ok(mut sig) = ecdsa::Signature::from_der_lax(sig_der) else {
+            return false;
+        };
+        sig.normalize_s();
+        sig.verify(Message::from_digest(sighash), &pk).is_ok()
+    }
+
+    /// Core's `CheckECDSASignature`.
+    pub fn check_ecdsa_signature(
+        &self,
+        sig_in: &[u8],
+        pubkey: &[u8],
+        script_code: &[u8],
+        sigversion: SigVersion,
+    ) -> bool {
+        // CPubKey validity: length must match the header byte.
+        if pubkey.is_empty() || pubkey_len_from_header(pubkey[0]) != pubkey.len() {
+            return false;
+        }
+        let Some((&hash_type, sig)) = sig_in.split_last() else {
+            return false;
+        };
+        let hash_type = hash_type as i32;
+        let sighash = match sigversion {
+            SigVersion::WitnessV0 => sighash::segwit_v0_sighash(
+                script_code,
+                self.tx,
+                self.n_in,
+                hash_type,
+                self.amount,
+                self.txdata,
+            ),
+            _ => sighash::legacy_sighash(script_code, self.tx, self.n_in, hash_type),
+        };
+        Self::verify_ecdsa(sig, pubkey, sighash)
+    }
+
+    /// Core's `CheckSchnorrSignature` (BIP-341 key path and BIP-342 tapscript).
+    pub fn check_schnorr_signature(
+        &self,
+        sig: &[u8],
+        pubkey: &[u8],
+        sigversion: SigVersion,
+        execdata: &ExecData,
+    ) -> Res {
+        debug_assert_eq!(pubkey.len(), 32);
+        if sig.len() != 64 && sig.len() != 65 {
+            return Err(ScriptError::SchnorrSigSize);
+        }
+        let mut hash_type = sighash::SIGHASH_DEFAULT;
+        let mut sig64 = sig;
+        if sig.len() == 65 {
+            hash_type = sig[64];
+            sig64 = &sig[..64];
+            if hash_type == sighash::SIGHASH_DEFAULT {
+                return Err(ScriptError::SchnorrSigHashtype);
+            }
+        }
+        let spend = TaprootSpend {
+            annex_hash: execdata.annex_hash,
+            script_path: match sigversion {
+                SigVersion::Tapscript => Some((
+                    execdata
+                        .tapleaf_hash
+                        .expect("tapleaf hash set before tapscript execution"),
+                    execdata.codeseparator_pos,
+                )),
+                _ => None,
+            },
+        };
+        let Some(sighash) =
+            sighash::taproot_sighash(self.tx, self.n_in, hash_type, &spend, self.txdata)
+        else {
+            return Err(ScriptError::SchnorrSigHashtype);
+        };
+        if !verify_schnorr(sig64, pubkey, &sighash) {
+            return Err(ScriptError::SchnorrSig);
+        }
+        Ok(())
+    }
+
+    /// Core's `CheckLockTime`.
+    pub fn check_lock_time(&self, lock_time: i64) -> bool {
+        let tx_lock = self.tx.lock_time.to_consensus_u32() as i64;
+        if !((tx_lock < LOCKTIME_THRESHOLD && lock_time < LOCKTIME_THRESHOLD)
+            || (tx_lock >= LOCKTIME_THRESHOLD && lock_time >= LOCKTIME_THRESHOLD))
+        {
+            return false;
+        }
+        if lock_time > tx_lock {
+            return false;
+        }
+        if self.tx.input[self.n_in].sequence.0 == SEQUENCE_FINAL {
+            return false;
+        }
+        true
+    }
+
+    /// Core's `CheckSequence`.
+    pub fn check_sequence(&self, sequence: i64) -> bool {
+        let tx_sequence = self.tx.input[self.n_in].sequence.0 as i64;
+        // Core compares the version as unsigned: 0xffffffff passes.
+        if (self.tx.version.0 as u32) < 2 {
+            return false;
+        }
+        if tx_sequence & SEQUENCE_LOCKTIME_DISABLE_FLAG != 0 {
+            return false;
+        }
+        let mask = SEQUENCE_LOCKTIME_TYPE_FLAG | SEQUENCE_LOCKTIME_MASK;
+        let tx_masked = tx_sequence & mask;
+        let seq_masked = sequence & mask;
+        if !((tx_masked < SEQUENCE_LOCKTIME_TYPE_FLAG && seq_masked < SEQUENCE_LOCKTIME_TYPE_FLAG)
+            || (tx_masked >= SEQUENCE_LOCKTIME_TYPE_FLAG
+                && seq_masked >= SEQUENCE_LOCKTIME_TYPE_FLAG))
+        {
+            return false;
+        }
+        seq_masked <= tx_masked
+    }
+
+    /// BIP-119: does `hash` equal the default template hash of this spend?
+    pub fn check_default_template_hash(&self, hash: &[u8]) -> bool {
+        crate::ctv::template_hash_with(self.tx, self.txdata, self.n_in as u32) == hash
+    }
+}
+
+/// BIP-340 verification over an arbitrary-length message (Core's `XOnlyPubKey::VerifySchnorr`).
+pub fn verify_schnorr(sig: &[u8], pubkey: &[u8], msg: &[u8]) -> bool {
+    let (Ok(sig), Ok(pk)) = (<[u8; 64]>::try_from(sig), <[u8; 32]>::try_from(pubkey)) else {
+        return false;
+    };
+    let Ok(pk) = XOnlyPublicKey::from_byte_array(pk) else {
+        return false;
+    };
+    schnorr::verify(&schnorr::Signature::from_byte_array(sig), msg, &pk).is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// Signature encoding rules (consensus since BIP-66 / policy)
+// ---------------------------------------------------------------------------
+
+fn is_compressed_or_uncompressed_pubkey(pk: &[u8]) -> bool {
+    if pk.len() < 33 {
+        return false;
+    }
+    match pk[0] {
+        0x04 => pk.len() == 65,
+        0x02 | 0x03 => pk.len() == 33,
+        _ => false,
+    }
+}
+
+fn is_compressed_pubkey(pk: &[u8]) -> bool {
+    pk.len() == 33 && (pk[0] == 0x02 || pk[0] == 0x03)
+}
+
+/// Core's `IsValidSignatureEncoding` (strict DER + hashtype byte).
+pub fn is_valid_signature_encoding(sig: &[u8]) -> bool {
+    let n = sig.len();
+    if !(9..=73).contains(&n) {
+        return false;
+    }
+    if sig[0] != 0x30 {
+        return false;
+    }
+    if sig[1] as usize != n - 3 {
+        return false;
+    }
+    let len_r = sig[3] as usize;
+    if 5 + len_r >= n {
+        return false;
+    }
+    let len_s = sig[5 + len_r] as usize;
+    if len_r + len_s + 7 != n {
+        return false;
+    }
+    if sig[2] != 0x02 {
+        return false;
+    }
+    if len_r == 0 {
+        return false;
+    }
+    if sig[4] & 0x80 != 0 {
+        return false;
+    }
+    if len_r > 1 && sig[4] == 0x00 && sig[5] & 0x80 == 0 {
+        return false;
+    }
+    if sig[len_r + 4] != 0x02 {
+        return false;
+    }
+    if len_s == 0 {
+        return false;
+    }
+    if sig[len_r + 6] & 0x80 != 0 {
+        return false;
+    }
+    if len_s > 1 && sig[len_r + 6] == 0x00 && sig[len_r + 7] & 0x80 == 0 {
+        return false;
+    }
+    true
+}
+
+fn is_low_der_signature(sig: &[u8]) -> Res {
+    if !is_valid_signature_encoding(sig) {
+        return Err(ScriptError::SigDer);
+    }
+    let der = &sig[..sig.len() - 1];
+    let Ok(parsed) = ecdsa::Signature::from_der_lax(der) else {
+        return Err(ScriptError::SigHighS);
+    };
+    let mut normalized = parsed;
+    normalized.normalize_s();
+    if normalized != parsed {
+        return Err(ScriptError::SigHighS);
+    }
+    Ok(())
+}
+
+fn is_defined_hashtype_signature(sig: &[u8]) -> bool {
+    let Some(last) = sig.last() else { return false };
+    let ht = last & !(sighash::SIGHASH_ANYONECANPAY as u8);
+    (sighash::SIGHASH_ALL as u8..=sighash::SIGHASH_SINGLE as u8).contains(&ht)
+}
+
+/// Core's `CheckSignatureEncoding`.
+pub fn check_signature_encoding(sig: &[u8], flags: Flags) -> Res {
+    if sig.is_empty() {
+        return Ok(());
+    }
+    if flags & (flags::DERSIG | flags::LOW_S | flags::STRICTENC) != 0
+        && !is_valid_signature_encoding(sig)
+    {
+        return Err(ScriptError::SigDer);
+    }
+    if flags & flags::LOW_S != 0 {
+        is_low_der_signature(sig)?;
+    }
+    if flags & flags::STRICTENC != 0 && !is_defined_hashtype_signature(sig) {
+        return Err(ScriptError::SigHashtype);
+    }
+    Ok(())
+}
+
+fn check_pubkey_encoding(pk: &[u8], flags: Flags, sigversion: SigVersion) -> Res {
+    if flags & flags::STRICTENC != 0 && !is_compressed_or_uncompressed_pubkey(pk) {
+        return Err(ScriptError::PubkeyType);
+    }
+    if flags & flags::WITNESS_PUBKEYTYPE != 0
+        && sigversion == SigVersion::WitnessV0
+        && !is_compressed_pubkey(pk)
+    {
+        return Err(ScriptError::WitnessPubkeyType);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Condition stack (Core's optimised ConditionStack)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct ConditionStack {
+    size: u32,
+    first_false_pos: Option<u32>,
+}
+
+impl ConditionStack {
+    fn is_empty(&self) -> bool {
+        self.size == 0
+    }
+    fn all_true(&self) -> bool {
+        self.first_false_pos.is_none()
+    }
+    fn push(&mut self, f: bool) {
+        if self.first_false_pos.is_none() && !f {
+            self.first_false_pos = Some(self.size);
+        }
+        self.size += 1;
+    }
+    fn pop(&mut self) {
+        self.size -= 1;
+        if self.first_false_pos == Some(self.size) {
+            self.first_false_pos = None;
+        }
+    }
+    fn toggle_top(&mut self) {
+        match self.first_false_pos {
+            None => self.first_false_pos = Some(self.size - 1),
+            Some(p) if p == self.size - 1 => self.first_false_pos = None,
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Signature opcode helpers
+// ---------------------------------------------------------------------------
+
+fn eval_checksig_pre_tapscript(
+    sig: &[u8],
+    pubkey: &[u8],
+    script_code_slice: &[u8],
+    flags: Flags,
+    checker: &Checker,
+    sigversion: SigVersion,
+) -> Result<bool, ScriptError> {
+    let mut script_code = script_code_slice.to_vec();
+    if sigversion == SigVersion::Base {
+        let mut needle = Vec::new();
+        push_data(&mut needle, sig);
+        let found = find_and_delete(&mut script_code, &needle);
+        if found > 0 && flags & flags::CONST_SCRIPTCODE != 0 {
+            return Err(ScriptError::SigFindAndDelete);
+        }
+    }
+    check_signature_encoding(sig, flags)?;
+    check_pubkey_encoding(pubkey, flags, sigversion)?;
+    let success = checker.check_ecdsa_signature(sig, pubkey, &script_code, sigversion);
+    if !success && flags & flags::NULLFAIL != 0 && !sig.is_empty() {
+        return Err(ScriptError::SigNullFail);
+    }
+    Ok(success)
+}
+
+fn consume_validation_weight(execdata: &mut ExecData) -> Res {
+    let w = execdata
+        .validation_weight_left
+        .as_mut()
+        .expect("validation weight initialised for tapscript");
+    *w -= VALIDATION_WEIGHT_PER_SIGOP_PASSED;
+    if *w < 0 {
+        return Err(ScriptError::TapscriptValidationWeight);
+    }
+    Ok(())
+}
+
+fn eval_checksig_tapscript(
+    sig: &[u8],
+    pubkey: &[u8],
+    execdata: &mut ExecData,
+    flags: Flags,
+    checker: &Checker,
+) -> Result<bool, ScriptError> {
+    let success = !sig.is_empty();
+    if success {
+        consume_validation_weight(execdata)?;
+    }
+    if pubkey.is_empty() {
+        return Err(ScriptError::PubkeyType);
+    } else if pubkey.len() == 32 {
+        if success {
+            checker.check_schnorr_signature(sig, pubkey, SigVersion::Tapscript, execdata)?;
+        }
+    } else if flags & flags::DISCOURAGE_UPGRADABLE_PUBKEYTYPE != 0 {
+        return Err(ScriptError::DiscourageUpgradablePubkeyType);
+    }
+    Ok(success)
+}
+
+/// BIP-348 `OP_CHECKSIGFROMSTACK` semantics (port of Core PR #32247's
+/// `EvalChecksigFromStack`). Same ordering rules as tapscript CHECKSIG:
+/// upgradable key types first, empty sig = soft false, bad sig = hard fail.
+pub fn eval_checksigfromstack(
+    sig: &[u8],
+    msg: &[u8],
+    pubkey: &[u8],
+    execdata: &mut ExecData,
+    flags: Flags,
+) -> Result<bool, ScriptError> {
+    let success = !sig.is_empty();
+    if success {
+        // Counts against the BIP-342 sigops budget, like any signature check.
+        consume_validation_weight(execdata)?;
+    }
+    if pubkey.is_empty() {
+        return Err(ScriptError::PubkeyType);
+    } else if pubkey.len() == 32 {
+        if !success {
+            return Ok(false);
+        }
+        if sig.len() != 64 {
+            return Err(ScriptError::SchnorrSigSize);
+        }
+        // The message is NOT hashed first: BIP-340 accepts any length.
+        if !verify_schnorr(sig, pubkey, msg) {
+            return Err(ScriptError::SchnorrSig);
+        }
+    } else if flags & flags::DISCOURAGE_UPGRADABLE_PUBKEYTYPE != 0 {
+        return Err(ScriptError::DiscourageUpgradablePubkeyType);
+    }
+    Ok(success)
+}
+
+// ---------------------------------------------------------------------------
+// EvalScript
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn num(v: &[u8], minimal: bool) -> Result<ScriptNum, ScriptError> {
+    ScriptNum::decode(v, minimal, ScriptNum::DEFAULT_MAX_SIZE)
+        .map_err(|_| ScriptError::UnknownError)
+}
+
+#[inline]
+fn need(stack: &Stack, n: usize) -> Res {
+    if stack.len() < n {
+        Err(ScriptError::InvalidStackOperation)
+    } else {
+        Ok(())
+    }
+}
+
+#[inline]
+fn top(stack: &Stack, i: usize) -> &Valtype {
+    &stack[stack.len() - i]
+}
+
+const VCH_TRUE: &[u8] = &[1];
+const VCH_FALSE: &[u8] = &[];
+
+fn is_disabled(op: u8) -> bool {
+    matches!(
+        op,
+        OP_CAT
+            | OP_SUBSTR
+            | OP_LEFT
+            | OP_RIGHT
+            | OP_INVERT
+            | OP_AND
+            | OP_OR
+            | OP_XOR
+            | OP_2MUL
+            | OP_2DIV
+            | OP_MUL
+            | OP_DIV
+            | OP_MOD
+            | OP_LSHIFT
+            | OP_RSHIFT
+    )
+}
+
+/// Core's `EvalScript`.
+pub fn eval_script(
+    stack: &mut Stack,
+    script: &[u8],
+    flags: Flags,
+    checker: &Checker,
+    sigversion: SigVersion,
+    execdata: &mut ExecData,
+) -> Res {
+    debug_assert!(sigversion != SigVersion::Taproot);
+    let pre_tapscript = matches!(sigversion, SigVersion::Base | SigVersion::WitnessV0);
+    if pre_tapscript && script.len() > MAX_SCRIPT_SIZE {
+        return Err(ScriptError::ScriptSize);
+    }
+    let mut pc = 0usize;
+    let mut pbegincodehash = 0usize;
+    let mut vf_exec = ConditionStack::default();
+    let mut altstack: Stack = Vec::new();
+    let mut op_count: i32 = 0;
+    let require_minimal = flags & flags::MINIMALDATA != 0;
+    let mut opcode_pos: u32 = 0;
+    execdata.codeseparator_pos = 0xffff_ffff;
+
+    while pc < script.len() {
+        let f_exec = vf_exec.all_true();
+
+        let Some(ins) = get_op(script, &mut pc) else {
+            return Err(ScriptError::BadOpcode);
+        };
+        let opcode = ins.opcode;
+        if ins.data.len() > MAX_SCRIPT_ELEMENT_SIZE {
+            return Err(ScriptError::PushSize);
+        }
+        if pre_tapscript && opcode > OP_16 {
+            op_count += 1;
+            if op_count > MAX_OPS_PER_SCRIPT {
+                return Err(ScriptError::OpCount);
+            }
+        }
+        if is_disabled(opcode) {
+            return Err(ScriptError::DisabledOpcode);
+        }
+        if opcode == OP_CODESEPARATOR
+            && sigversion == SigVersion::Base
+            && flags & flags::CONST_SCRIPTCODE != 0
+        {
+            return Err(ScriptError::OpCodeSeparator);
+        }
+
+        if f_exec && opcode <= OP_PUSHDATA4 {
+            if require_minimal && !check_minimal_push(ins.data, opcode) {
+                return Err(ScriptError::MinimalData);
+            }
+            stack.push(ins.data.to_vec());
+        } else if f_exec || (OP_IF..=OP_ENDIF).contains(&opcode) {
+            match opcode {
+                // Push value
+                OP_1NEGATE | OP_1..=OP_16 => {
+                    let n = opcode as i64 - (OP_1 as i64 - 1);
+                    stack.push(ScriptNum(n).to_vch());
+                }
+
+                // Control
+                OP_NOP => {}
+
+                OP_CHECKLOCKTIMEVERIFY => {
+                    if flags & flags::CHECKLOCKTIMEVERIFY != 0 {
+                        need(stack, 1)?;
+                        let lock_time = ScriptNum::decode(top(stack, 1), require_minimal, 5)
+                            .map_err(|_| ScriptError::UnknownError)?;
+                        if lock_time.0 < 0 {
+                            return Err(ScriptError::NegativeLocktime);
+                        }
+                        if !checker.check_lock_time(lock_time.0) {
+                            return Err(ScriptError::UnsatisfiedLocktime);
+                        }
+                    }
+                }
+
+                OP_CHECKSEQUENCEVERIFY => {
+                    if flags & flags::CHECKSEQUENCEVERIFY != 0 {
+                        need(stack, 1)?;
+                        let sequence = ScriptNum::decode(top(stack, 1), require_minimal, 5)
+                            .map_err(|_| ScriptError::UnknownError)?;
+                        if sequence.0 < 0 {
+                            return Err(ScriptError::NegativeLocktime);
+                        }
+                        if sequence.0 & SEQUENCE_LOCKTIME_DISABLE_FLAG == 0
+                            && !checker.check_sequence(sequence.0)
+                        {
+                            return Err(ScriptError::UnsatisfiedLocktime);
+                        }
+                    }
+                }
+
+                // ---- BIP-119 ------------------------------------------------
+                OP_CHECKTEMPLATEVERIFY => {
+                    // Pre-activation policy has its own flag (as in Core PR #31989);
+                    // see `flags::from_core_policy` for mapping today's Core flags.
+                    if flags & flags::DISCOURAGE_CHECKTEMPLATEVERIFY != 0 {
+                        return Err(ScriptError::DiscourageUpgradableNops);
+                    }
+                    if flags & flags::CHECKTEMPLATEVERIFY != 0 {
+                        need(stack, 1)?;
+                        let arg = top(stack, 1);
+                        if arg.len() == 32 {
+                            if !checker.check_default_template_hash(arg) {
+                                return Err(ScriptError::TemplateMismatch);
+                            }
+                        } else if flags & flags::DISCOURAGE_UPGRADABLE_CHECKTEMPLATEVERIFY != 0 {
+                            // Other sizes are reserved for future template types.
+                            return Err(ScriptError::DiscourageUpgradableNops);
+                        }
+                    }
+                }
+
+                OP_NOP1 | OP_NOP5..=OP_NOP10 => {
+                    if flags & flags::DISCOURAGE_UPGRADABLE_NOPS != 0 {
+                        return Err(ScriptError::DiscourageUpgradableNops);
+                    }
+                }
+
+                OP_IF | OP_NOTIF => {
+                    let mut value = false;
+                    if f_exec {
+                        if stack.is_empty() {
+                            return Err(ScriptError::UnbalancedConditional);
+                        }
+                        let vch = top(stack, 1);
+                        if sigversion == SigVersion::Tapscript
+                            && (vch.len() > 1 || (vch.len() == 1 && vch[0] != 1))
+                        {
+                            return Err(ScriptError::TapscriptMinimalIf);
+                        }
+                        if sigversion == SigVersion::WitnessV0 && flags & flags::MINIMALIF != 0 {
+                            if vch.len() > 1 || (vch.len() == 1 && vch[0] != 1) {
+                                return Err(ScriptError::MinimalIf);
+                            }
+                        }
+                        value = cast_to_bool(vch);
+                        if opcode == OP_NOTIF {
+                            value = !value;
+                        }
+                        stack.pop();
+                    }
+                    vf_exec.push(value);
+                }
+
+                OP_ELSE => {
+                    if vf_exec.is_empty() {
+                        return Err(ScriptError::UnbalancedConditional);
+                    }
+                    vf_exec.toggle_top();
+                }
+
+                OP_ENDIF => {
+                    if vf_exec.is_empty() {
+                        return Err(ScriptError::UnbalancedConditional);
+                    }
+                    vf_exec.pop();
+                }
+
+                OP_VERIFY => {
+                    need(stack, 1)?;
+                    if cast_to_bool(top(stack, 1)) {
+                        stack.pop();
+                    } else {
+                        return Err(ScriptError::Verify);
+                    }
+                }
+
+                OP_RETURN => return Err(ScriptError::OpReturn),
+
+                // Stack ops
+                OP_TOALTSTACK => {
+                    need(stack, 1)?;
+                    altstack.push(stack.pop().unwrap());
+                }
+                OP_FROMALTSTACK => {
+                    let Some(v) = altstack.pop() else {
+                        return Err(ScriptError::InvalidAltstackOperation);
+                    };
+                    stack.push(v);
+                }
+                OP_2DROP => {
+                    need(stack, 2)?;
+                    stack.pop();
+                    stack.pop();
+                }
+                OP_2DUP => {
+                    need(stack, 2)?;
+                    let (a, b) = (top(stack, 2).clone(), top(stack, 1).clone());
+                    stack.push(a);
+                    stack.push(b);
+                }
+                OP_3DUP => {
+                    need(stack, 3)?;
+                    let (a, b, c) = (
+                        top(stack, 3).clone(),
+                        top(stack, 2).clone(),
+                        top(stack, 1).clone(),
+                    );
+                    stack.push(a);
+                    stack.push(b);
+                    stack.push(c);
+                }
+                OP_2OVER => {
+                    need(stack, 4)?;
+                    let (a, b) = (top(stack, 4).clone(), top(stack, 3).clone());
+                    stack.push(a);
+                    stack.push(b);
+                }
+                OP_2ROT => {
+                    need(stack, 6)?;
+                    let n = stack.len();
+                    let a = stack.remove(n - 6);
+                    let b = stack.remove(n - 6);
+                    stack.push(a);
+                    stack.push(b);
+                }
+                OP_2SWAP => {
+                    need(stack, 4)?;
+                    let n = stack.len();
+                    stack.swap(n - 4, n - 2);
+                    stack.swap(n - 3, n - 1);
+                }
+                OP_IFDUP => {
+                    need(stack, 1)?;
+                    let v = top(stack, 1).clone();
+                    if cast_to_bool(&v) {
+                        stack.push(v);
+                    }
+                }
+                OP_DEPTH => {
+                    let n = stack.len() as i64;
+                    stack.push(ScriptNum(n).to_vch());
+                }
+                OP_DROP => {
+                    need(stack, 1)?;
+                    stack.pop();
+                }
+                OP_DUP => {
+                    need(stack, 1)?;
+                    let v = top(stack, 1).clone();
+                    stack.push(v);
+                }
+                OP_NIP => {
+                    need(stack, 2)?;
+                    let n = stack.len();
+                    stack.remove(n - 2);
+                }
+                OP_OVER => {
+                    need(stack, 2)?;
+                    let v = top(stack, 2).clone();
+                    stack.push(v);
+                }
+                OP_PICK | OP_ROLL => {
+                    need(stack, 2)?;
+                    let n = num(top(stack, 1), require_minimal)?.getint();
+                    stack.pop();
+                    if n < 0 || n as usize >= stack.len() {
+                        return Err(ScriptError::InvalidStackOperation);
+                    }
+                    let idx = stack.len() - n as usize - 1;
+                    let v = if opcode == OP_ROLL {
+                        stack.remove(idx)
+                    } else {
+                        stack[idx].clone()
+                    };
+                    stack.push(v);
+                }
+                OP_ROT => {
+                    need(stack, 3)?;
+                    let n = stack.len();
+                    stack.swap(n - 3, n - 2);
+                    stack.swap(n - 2, n - 1);
+                }
+                OP_SWAP => {
+                    need(stack, 2)?;
+                    let n = stack.len();
+                    stack.swap(n - 2, n - 1);
+                }
+                OP_TUCK => {
+                    need(stack, 2)?;
+                    let v = top(stack, 1).clone();
+                    let n = stack.len();
+                    stack.insert(n - 2, v);
+                }
+                OP_SIZE => {
+                    need(stack, 1)?;
+                    let n = top(stack, 1).len() as i64;
+                    stack.push(ScriptNum(n).to_vch());
+                }
+
+                // Bitwise logic
+                OP_EQUAL | OP_EQUALVERIFY => {
+                    need(stack, 2)?;
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    let equal = a == b;
+                    stack.push(if equal { VCH_TRUE } else { VCH_FALSE }.to_vec());
+                    if opcode == OP_EQUALVERIFY {
+                        if equal {
+                            stack.pop();
+                        } else {
+                            return Err(ScriptError::EqualVerify);
+                        }
+                    }
+                }
+
+                // Numeric
+                OP_1ADD | OP_1SUB | OP_NEGATE | OP_ABS | OP_NOT | OP_0NOTEQUAL => {
+                    need(stack, 1)?;
+                    let bn = num(top(stack, 1), require_minimal)?.0;
+                    let r = match opcode {
+                        OP_1ADD => bn + 1,
+                        OP_1SUB => bn - 1,
+                        OP_NEGATE => -bn,
+                        OP_ABS => bn.abs(),
+                        OP_NOT => (bn == 0) as i64,
+                        _ => (bn != 0) as i64,
+                    };
+                    stack.pop();
+                    stack.push(ScriptNum(r).to_vch());
+                }
+
+                OP_ADD
+                | OP_SUB
+                | OP_BOOLAND
+                | OP_BOOLOR
+                | OP_NUMEQUAL
+                | OP_NUMEQUALVERIFY
+                | OP_NUMNOTEQUAL
+                | OP_LESSTHAN
+                | OP_GREATERTHAN
+                | OP_LESSTHANOREQUAL
+                | OP_GREATERTHANOREQUAL
+                | OP_MIN
+                | OP_MAX => {
+                    need(stack, 2)?;
+                    let b1 = num(top(stack, 2), require_minimal)?.0;
+                    let b2 = num(top(stack, 1), require_minimal)?.0;
+                    let r = match opcode {
+                        OP_ADD => b1 + b2,
+                        OP_SUB => b1 - b2,
+                        OP_BOOLAND => (b1 != 0 && b2 != 0) as i64,
+                        OP_BOOLOR => (b1 != 0 || b2 != 0) as i64,
+                        OP_NUMEQUAL | OP_NUMEQUALVERIFY => (b1 == b2) as i64,
+                        OP_NUMNOTEQUAL => (b1 != b2) as i64,
+                        OP_LESSTHAN => (b1 < b2) as i64,
+                        OP_GREATERTHAN => (b1 > b2) as i64,
+                        OP_LESSTHANOREQUAL => (b1 <= b2) as i64,
+                        OP_GREATERTHANOREQUAL => (b1 >= b2) as i64,
+                        OP_MIN => b1.min(b2),
+                        _ => b1.max(b2),
+                    };
+                    stack.pop();
+                    stack.pop();
+                    stack.push(ScriptNum(r).to_vch());
+                    if opcode == OP_NUMEQUALVERIFY {
+                        if cast_to_bool(top(stack, 1)) {
+                            stack.pop();
+                        } else {
+                            return Err(ScriptError::NumEqualVerify);
+                        }
+                    }
+                }
+
+                OP_WITHIN => {
+                    need(stack, 3)?;
+                    let b1 = num(top(stack, 3), require_minimal)?.0;
+                    let b2 = num(top(stack, 2), require_minimal)?.0;
+                    let b3 = num(top(stack, 1), require_minimal)?.0;
+                    let value = b2 <= b1 && b1 < b3;
+                    stack.truncate(stack.len() - 3);
+                    stack.push(if value { VCH_TRUE } else { VCH_FALSE }.to_vec());
+                }
+
+                // Crypto
+                OP_RIPEMD160 | OP_SHA1 | OP_SHA256 | OP_HASH160 | OP_HASH256 => {
+                    need(stack, 1)?;
+                    let v = stack.pop().unwrap();
+                    let h: Vec<u8> = match opcode {
+                        OP_RIPEMD160 => ripemd160::Hash::hash(&v).to_byte_array().to_vec(),
+                        OP_SHA1 => sha1::Hash::hash(&v).to_byte_array().to_vec(),
+                        OP_SHA256 => sha256::Hash::hash(&v).to_byte_array().to_vec(),
+                        OP_HASH160 => hash160::Hash::hash(&v).to_byte_array().to_vec(),
+                        _ => sha256d::Hash::hash(&v).to_byte_array().to_vec(),
+                    };
+                    stack.push(h);
+                }
+
+                OP_CODESEPARATOR => {
+                    pbegincodehash = pc;
+                    execdata.codeseparator_pos = opcode_pos;
+                }
+
+                OP_CHECKSIG | OP_CHECKSIGVERIFY => {
+                    need(stack, 2)?;
+                    let sig = top(stack, 2).clone();
+                    let pubkey = top(stack, 1).clone();
+                    let success = match sigversion {
+                        SigVersion::Tapscript => {
+                            eval_checksig_tapscript(&sig, &pubkey, execdata, flags, checker)?
+                        }
+                        _ => eval_checksig_pre_tapscript(
+                            &sig,
+                            &pubkey,
+                            &script[pbegincodehash..],
+                            flags,
+                            checker,
+                            sigversion,
+                        )?,
+                    };
+                    stack.pop();
+                    stack.pop();
+                    stack.push(if success { VCH_TRUE } else { VCH_FALSE }.to_vec());
+                    if opcode == OP_CHECKSIGVERIFY {
+                        if success {
+                            stack.pop();
+                        } else {
+                            return Err(ScriptError::CheckSigVerify);
+                        }
+                    }
+                }
+
+                OP_CHECKSIGADD => {
+                    if pre_tapscript {
+                        return Err(ScriptError::BadOpcode);
+                    }
+                    need(stack, 3)?;
+                    let sig = top(stack, 3).clone();
+                    let n = num(top(stack, 2), require_minimal)?.0;
+                    let pubkey = top(stack, 1).clone();
+                    let success = eval_checksig_tapscript(&sig, &pubkey, execdata, flags, checker)?;
+                    stack.truncate(stack.len() - 3);
+                    stack.push(ScriptNum(n + success as i64).to_vch());
+                }
+
+                OP_CHECKMULTISIG | OP_CHECKMULTISIGVERIFY => {
+                    if sigversion == SigVersion::Tapscript {
+                        return Err(ScriptError::TapscriptCheckMultisig);
+                    }
+                    let mut i: usize = 1;
+                    if stack.len() < i {
+                        return Err(ScriptError::InvalidStackOperation);
+                    }
+                    let mut keys_count = num(top(stack, i), require_minimal)?.getint();
+                    if keys_count < 0 || keys_count > MAX_PUBKEYS_PER_MULTISIG {
+                        return Err(ScriptError::PubkeyCount);
+                    }
+                    op_count += keys_count;
+                    if op_count > MAX_OPS_PER_SCRIPT {
+                        return Err(ScriptError::OpCount);
+                    }
+                    i += 1;
+                    let mut ikey = i;
+                    // Position of the last non-signature item (top = 1), for NULLFAIL cleanup.
+                    let mut ikey2 = keys_count as usize + 2;
+                    i += keys_count as usize;
+                    if stack.len() < i {
+                        return Err(ScriptError::InvalidStackOperation);
+                    }
+                    let mut sigs_count = num(top(stack, i), require_minimal)?.getint();
+                    if sigs_count < 0 || sigs_count > keys_count {
+                        return Err(ScriptError::SigCount);
+                    }
+                    i += 1;
+                    let mut isig = i;
+                    i += sigs_count as usize;
+                    if stack.len() < i {
+                        return Err(ScriptError::InvalidStackOperation);
+                    }
+
+                    let mut script_code = script[pbegincodehash..].to_vec();
+                    for k in 0..sigs_count as usize {
+                        if sigversion == SigVersion::Base {
+                            let mut needle = Vec::new();
+                            push_data(&mut needle, top(stack, isig + k));
+                            let found = find_and_delete(&mut script_code, &needle);
+                            if found > 0 && flags & flags::CONST_SCRIPTCODE != 0 {
+                                return Err(ScriptError::SigFindAndDelete);
+                            }
+                        }
+                    }
+
+                    let mut success = true;
+                    while success && sigs_count > 0 {
+                        let sig = top(stack, isig);
+                        let pubkey = top(stack, ikey);
+                        // Order of these checks is observable (see Core's script tests).
+                        check_signature_encoding(sig, flags)?;
+                        check_pubkey_encoding(pubkey, flags, sigversion)?;
+                        let ok =
+                            checker.check_ecdsa_signature(sig, pubkey, &script_code, sigversion);
+                        if ok {
+                            isig += 1;
+                            sigs_count -= 1;
+                        }
+                        ikey += 1;
+                        keys_count -= 1;
+                        if sigs_count > keys_count {
+                            success = false;
+                        }
+                    }
+
+                    // Clean up the stack of actual arguments.
+                    while i > 1 {
+                        i -= 1;
+                        if !success
+                            && flags & flags::NULLFAIL != 0
+                            && ikey2 == 0
+                            && !top(stack, 1).is_empty()
+                        {
+                            return Err(ScriptError::SigNullFail);
+                        }
+                        if ikey2 > 0 {
+                            ikey2 -= 1;
+                        }
+                        stack.pop();
+                    }
+
+                    // The historic off-by-one: one extra, unchecked element is consumed.
+                    if stack.is_empty() {
+                        return Err(ScriptError::InvalidStackOperation);
+                    }
+                    if flags & flags::NULLDUMMY != 0 && !top(stack, 1).is_empty() {
+                        return Err(ScriptError::SigNullDummy);
+                    }
+                    stack.pop();
+                    stack.push(if success { VCH_TRUE } else { VCH_FALSE }.to_vec());
+                    if opcode == OP_CHECKMULTISIGVERIFY {
+                        if success {
+                            stack.pop();
+                        } else {
+                            return Err(ScriptError::CheckMultisigVerify);
+                        }
+                    }
+                }
+
+                // ---- BIP-348 ------------------------------------------------
+                OP_CHECKSIGFROMSTACK => {
+                    // Tapscript only. (Reaching this in tapscript implies the
+                    // CHECKSIGFROMSTACK flag is set: otherwise the OP_SUCCESS
+                    // pre-scan already decided the spend.)
+                    if pre_tapscript {
+                        return Err(ScriptError::BadOpcode);
+                    }
+                    // <sig> <msg> <pubkey>
+                    need(stack, 3)?;
+                    let sig = top(stack, 3).clone();
+                    let msg = top(stack, 2).clone();
+                    let pubkey = top(stack, 1).clone();
+                    let success = eval_checksigfromstack(&sig, &msg, &pubkey, execdata, flags)?;
+                    stack.truncate(stack.len() - 3);
+                    stack.push(if success { VCH_TRUE } else { VCH_FALSE }.to_vec());
+                }
+
+                _ => return Err(ScriptError::BadOpcode),
+            }
+        }
+
+        if stack.len() + altstack.len() > MAX_STACK_SIZE {
+            return Err(ScriptError::StackSize);
+        }
+        opcode_pos = opcode_pos.wrapping_add(1);
+    }
+
+    if !vf_exec.is_empty() {
+        return Err(ScriptError::UnbalancedConditional);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Witness programs
+// ---------------------------------------------------------------------------
+
+fn witness_stack_serialized_size(stack: &[Valtype]) -> usize {
+    fn cs(n: usize) -> usize {
+        if n < 253 {
+            1
+        } else if n <= 0xffff {
+            3
+        } else if n <= 0xffff_ffff {
+            5
+        } else {
+            9
+        }
+    }
+    cs(stack.len()) + stack.iter().map(|e| cs(e.len()) + e.len()).sum::<usize>()
+}
+
+fn execute_witness_script(
+    stack_in: &[Valtype],
+    exec_script: &[u8],
+    flags: Flags,
+    sigversion: SigVersion,
+    checker: &Checker,
+    execdata: &mut ExecData,
+) -> Res {
+    let mut stack: Stack = stack_in.to_vec();
+
+    if sigversion == SigVersion::Tapscript {
+        // OP_SUCCESSx processing overrides everything, including stack element size limits.
+        let mut pc = 0usize;
+        while pc < exec_script.len() {
+            let Some(ins) = get_op(exec_script, &mut pc) else {
+                return Err(ScriptError::BadOpcode);
+            };
+            if is_op_success(ins.opcode) {
+                if ins.opcode == OP_CHECKSIGFROMSTACK {
+                    if flags & flags::DISCOURAGE_CHECKSIGFROMSTACK != 0 {
+                        return Err(ScriptError::DiscourageOpSuccess);
+                    } else if flags & flags::CHECKSIGFROMSTACK == 0 {
+                        return Ok(()); // still OP_SUCCESS204
+                    }
+                    // Active: a real opcode now, keep scanning.
+                } else {
+                    if flags & flags::DISCOURAGE_OP_SUCCESS != 0 {
+                        return Err(ScriptError::DiscourageOpSuccess);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        if stack.len() > MAX_STACK_SIZE {
+            return Err(ScriptError::StackSize);
+        }
+    }
+
+    if stack.iter().any(|e| e.len() > MAX_SCRIPT_ELEMENT_SIZE) {
+        return Err(ScriptError::PushSize);
+    }
+
+    eval_script(
+        &mut stack,
+        exec_script,
+        flags,
+        checker,
+        sigversion,
+        execdata,
+    )?;
+
+    // Witness scripts implicitly require a clean stack.
+    if stack.len() != 1 {
+        return Err(ScriptError::CleanStack);
+    }
+    if !cast_to_bool(&stack[0]) {
+        return Err(ScriptError::EvalFalse);
+    }
+    Ok(())
+}
+
+/// BIP-341 tapleaf hash.
+pub fn tapleaf_hash(leaf_version: u8, script: &[u8]) -> [u8; 32] {
+    let mut d = Vec::with_capacity(script.len() + 4);
+    d.push(leaf_version);
+    sighash::ser_string(&mut d, script);
+    tagged_hash("TapLeaf", &d)
+}
+
+/// BIP-341 tapbranch hash (children sorted lexicographically).
+pub fn tapbranch_hash(a: &[u8], b: &[u8]) -> [u8; 32] {
+    let mut d = Vec::with_capacity(64);
+    if a < b {
+        d.extend_from_slice(a);
+        d.extend_from_slice(b);
+    } else {
+        d.extend_from_slice(b);
+        d.extend_from_slice(a);
+    }
+    tagged_hash("TapBranch", &d)
+}
+
+/// BIP-341 tweak `t = H_TapTweak(P || merkle_root)`.
+pub fn taptweak_hash(internal_key: &[u8; 32], merkle_root: Option<&[u8; 32]>) -> [u8; 32] {
+    let mut d = internal_key.to_vec();
+    if let Some(r) = merkle_root {
+        d.extend_from_slice(r);
+    }
+    tagged_hash("TapTweak", &d)
+}
+
+/// Build a taproot output committing to a single tapscript leaf (depth 0).
+/// Returns `(output_key, control_block)`.
+pub fn single_leaf_taproot(internal_key: &XOnlyPublicKey, script: &[u8]) -> ([u8; 32], Vec<u8>) {
+    let internal = internal_key.to_byte_array();
+    let root = tapleaf_hash(TAPROOT_LEAF_TAPSCRIPT, script);
+    let tweak =
+        Scalar::from_be_bytes(taptweak_hash(&internal, Some(&root))).expect("tweak in range");
+    let (output, parity) = internal_key.add_tweak(&tweak).expect("valid tweak");
+    let mut control = vec![TAPROOT_LEAF_TAPSCRIPT | if parity == Parity::Odd { 1 } else { 0 }];
+    control.extend_from_slice(&internal);
+    (output.to_byte_array(), control)
+}
+
+fn verify_taproot_commitment(control: &[u8], program: &[u8], leaf_hash: &[u8; 32]) -> bool {
+    let path_len = (control.len() - TAPROOT_CONTROL_BASE_SIZE) / TAPROOT_CONTROL_NODE_SIZE;
+    let mut k = *leaf_hash;
+    for i in 0..path_len {
+        let start = TAPROOT_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * i;
+        k = tapbranch_hash(&k, &control[start..start + TAPROOT_CONTROL_NODE_SIZE]);
+    }
+    let internal: [u8; 32] = control[1..33].try_into().unwrap();
+    let Ok(p) = XOnlyPublicKey::from_byte_array(internal) else {
+        return false;
+    };
+    let Ok(q_bytes) = <[u8; 32]>::try_from(program) else {
+        return false;
+    };
+    let Ok(q) = XOnlyPublicKey::from_byte_array(q_bytes) else {
+        return false;
+    };
+    let Ok(tweak) = Scalar::from_be_bytes(taptweak_hash(&internal, Some(&k))) else {
+        return false;
+    };
+    let parity = if control[0] & 1 == 1 {
+        Parity::Odd
+    } else {
+        Parity::Even
+    };
+    p.tweak_add_check(&q, parity, tweak)
+}
+
+fn verify_witness_program(
+    witness: &[Valtype],
+    witversion: u8,
+    program: &[u8],
+    flags: Flags,
+    checker: &Checker,
+    is_p2sh: bool,
+) -> Res {
+    let mut execdata = ExecData::default();
+    let mut stack: &[Valtype] = witness;
+
+    if witversion == 0 {
+        if program.len() == 32 {
+            // P2WSH
+            let Some((script_bytes, rest)) = stack.split_last() else {
+                return Err(ScriptError::WitnessProgramWitnessEmpty);
+            };
+            if sha256::Hash::hash(script_bytes).to_byte_array() != program {
+                return Err(ScriptError::WitnessProgramMismatch);
+            }
+            execute_witness_script(
+                rest,
+                script_bytes,
+                flags,
+                SigVersion::WitnessV0,
+                checker,
+                &mut execdata,
+            )
+        } else if program.len() == 20 {
+            // P2WPKH
+            if stack.len() != 2 {
+                return Err(ScriptError::WitnessProgramMismatch);
+            }
+            let mut exec_script = vec![OP_DUP, OP_HASH160];
+            push_data(&mut exec_script, program);
+            exec_script.push(OP_EQUALVERIFY);
+            exec_script.push(OP_CHECKSIG);
+            execute_witness_script(
+                stack,
+                &exec_script,
+                flags,
+                SigVersion::WitnessV0,
+                checker,
+                &mut execdata,
+            )
+        } else {
+            Err(ScriptError::WitnessProgramWrongLength)
+        }
+    } else if witversion == 1 && program.len() == 32 && !is_p2sh {
+        // BIP-341 taproot
+        if flags & flags::TAPROOT == 0 {
+            return Ok(());
+        }
+        if stack.is_empty() {
+            return Err(ScriptError::WitnessProgramWitnessEmpty);
+        }
+        if stack.len() >= 2 {
+            let last = &stack[stack.len() - 1];
+            if !last.is_empty() && last[0] == ANNEX_TAG {
+                let mut ser = Vec::new();
+                sighash::ser_string(&mut ser, last);
+                execdata.annex_hash = Some(sha256::Hash::hash(&ser).to_byte_array());
+                stack = &stack[..stack.len() - 1];
+            }
+        }
+        if stack.len() == 1 {
+            // Key path.
+            checker.check_schnorr_signature(&stack[0], program, SigVersion::Taproot, &execdata)
+        } else {
+            // Script path.
+            let control = &stack[stack.len() - 1];
+            let script = &stack[stack.len() - 2];
+            let stack = &stack[..stack.len() - 2];
+            if control.len() < TAPROOT_CONTROL_BASE_SIZE
+                || control.len() > TAPROOT_CONTROL_MAX_SIZE
+                || !(control.len() - TAPROOT_CONTROL_BASE_SIZE)
+                    .is_multiple_of(TAPROOT_CONTROL_NODE_SIZE)
+            {
+                return Err(ScriptError::TaprootWrongControlSize);
+            }
+            let leaf_hash = tapleaf_hash(control[0] & TAPROOT_LEAF_MASK, script);
+            if !verify_taproot_commitment(control, program, &leaf_hash) {
+                return Err(ScriptError::WitnessProgramMismatch);
+            }
+            execdata.tapleaf_hash = Some(leaf_hash);
+            if control[0] & TAPROOT_LEAF_MASK == TAPROOT_LEAF_TAPSCRIPT {
+                execdata.validation_weight_left =
+                    Some(witness_stack_serialized_size(witness) as i64 + VALIDATION_WEIGHT_OFFSET);
+                return execute_witness_script(
+                    stack,
+                    script,
+                    flags,
+                    SigVersion::Tapscript,
+                    checker,
+                    &mut execdata,
+                );
+            }
+            if flags & flags::DISCOURAGE_UPGRADABLE_TAPROOT_VERSION != 0 {
+                return Err(ScriptError::DiscourageUpgradableTaprootVersion);
+            }
+            Ok(())
+        }
+    } else if !is_p2sh && is_pay_to_anchor(witversion, program) {
+        Ok(())
+    } else {
+        if flags & flags::DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM != 0 {
+            return Err(ScriptError::DiscourageUpgradableWitnessProgram);
+        }
+        Ok(())
+    }
+}
+
+/// Core's `VerifyScript`: validate one input.
+pub fn verify_script(
+    script_sig: &[u8],
+    script_pubkey: &[u8],
+    witness: &[Valtype],
+    flags: Flags,
+    checker: &Checker,
+) -> Res {
+    if flags & flags::SIGPUSHONLY != 0 && !is_push_only(script_sig) {
+        return Err(ScriptError::SigPushOnly);
+    }
+    let mut had_witness = false;
+
+    let mut stack: Stack = Vec::new();
+    let mut execdata = ExecData::default();
+    eval_script(
+        &mut stack,
+        script_sig,
+        flags,
+        checker,
+        SigVersion::Base,
+        &mut execdata,
+    )?;
+    let stack_copy = if flags & flags::P2SH != 0 {
+        stack.clone()
+    } else {
+        Vec::new()
+    };
+    let mut execdata = ExecData::default();
+    eval_script(
+        &mut stack,
+        script_pubkey,
+        flags,
+        checker,
+        SigVersion::Base,
+        &mut execdata,
+    )?;
+    if stack.is_empty() || !cast_to_bool(stack.last().unwrap()) {
+        return Err(ScriptError::EvalFalse);
+    }
+
+    // Bare witness programs.
+    if flags & flags::WITNESS != 0 {
+        if let Some((version, program)) = witness_program(script_pubkey) {
+            had_witness = true;
+            if !script_sig.is_empty() {
+                return Err(ScriptError::WitnessMalleated);
+            }
+            verify_witness_program(witness, version, program, flags, checker, false)?;
+            stack.truncate(1);
+        }
+    }
+
+    // P2SH.
+    if flags & flags::P2SH != 0 && is_p2sh(script_pubkey) {
+        if !is_push_only(script_sig) {
+            return Err(ScriptError::SigPushOnly);
+        }
+        stack = stack_copy;
+        let redeem_script = stack.pop().expect("P2SH stack cannot be empty here");
+        let mut execdata = ExecData::default();
+        eval_script(
+            &mut stack,
+            &redeem_script,
+            flags,
+            checker,
+            SigVersion::Base,
+            &mut execdata,
+        )?;
+        if stack.is_empty() || !cast_to_bool(stack.last().unwrap()) {
+            return Err(ScriptError::EvalFalse);
+        }
+        if flags & flags::WITNESS != 0 {
+            if let Some((version, program)) = witness_program(&redeem_script) {
+                had_witness = true;
+                let mut expected = Vec::new();
+                push_data(&mut expected, &redeem_script);
+                if script_sig != expected.as_slice() {
+                    return Err(ScriptError::WitnessMalleatedP2sh);
+                }
+                verify_witness_program(witness, version, program, flags, checker, true)?;
+                stack.truncate(1);
+            }
+        }
+    }
+
+    if flags & flags::CLEANSTACK != 0 {
+        assert!(
+            flags & flags::P2SH != 0 && flags & flags::WITNESS != 0,
+            "CLEANSTACK requires P2SH and WITNESS"
+        );
+        if stack.len() != 1 {
+            return Err(ScriptError::CleanStack);
+        }
+    }
+
+    if flags & flags::WITNESS != 0 {
+        assert!(flags & flags::P2SH != 0, "WITNESS requires P2SH");
+        if !had_witness && !witness.is_empty() {
+            return Err(ScriptError::WitnessUnexpected);
+        }
+    }
+    Ok(())
+}

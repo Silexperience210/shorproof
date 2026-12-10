@@ -1,0 +1,14 @@
+[package]
+name = "opbag-diff"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Differential fuzzing: opbag (forks off) vs Bitcoin Core's libbitcoinconsensus"
+
+[dependencies]
+opbag = { path = ".." }
+bitcoin = { version = "0.32", default-features = false, features = ["std"] }
+bitcoinconsensus = "0.106"
+secp256k1 = { version = "0.33", features = ["std", "global-context"] }
+
+[workspace]

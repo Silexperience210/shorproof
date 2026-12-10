@@ -1,0 +1,14 @@
+# opbag soft-fork switches (same idea as libbitcoin's [forks] section).
+# Everything defaults to OFF: without this file you run today's Bitcoin rules.
+#
+# WARNING: enforcing rules that miners do not enforce can fork your node off
+# the network. Use regtest or signet.
+
+[forks]
+bip119 = true   # OP_CHECKTEMPLATEVERIFY
+bip348 = true   # OP_CHECKSIGFROMSTACK
+
+[activation]
+# Block height from which each rule is enforced.
+bip119 = 0
+bip348 = 0

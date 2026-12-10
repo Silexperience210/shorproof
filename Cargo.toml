@@ -1,0 +1,21 @@
+[package]
+name = "opbag"
+version = "0.1.0"
+edition = "2024"
+description = "Bitcoin script engine (port of Bitcoin Core) with BIP-119 CTV and BIP-348 CSFS as [forks] switches"
+license = "MIT"
+repository = "https://github.com/Silexperience210/opbag"
+keywords = ["bitcoin", "script", "ctv", "csfs", "covenants"]
+categories = ["cryptography::cryptocurrencies"]
+rust-version = "1.87"
+exclude = ["diff/"]
+
+[dependencies]
+bitcoin = { version = "0.32", default-features = false, features = ["std"] }
+secp256k1 = { version = "0.33", features = ["std", "global-context"] }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+hex = "0.4.3"
+serde_json = "1.0.157"

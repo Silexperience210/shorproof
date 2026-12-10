@@ -1,0 +1,160 @@
+# opbag — the opcodes, in the bag
+
+> *"Happy to run an alternate implementation that just puts the opcodes in the bag."*
+> — James O'Beirne, 10 Dec 2026
+
+`opbag` is a Bitcoin script engine in Rust. It ports Bitcoin Core's
+interpreter and adds the two soft forks requested by the
+[ctv-csfs.com](https://ctv-csfs.com) letter:
+
+| BIP | Opcode | Where | Switch |
+|-----|--------|-------|--------|
+| [119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki) | `OP_CHECKTEMPLATEVERIFY` (was `OP_NOP4`, `0xb3`) | all script versions | `[forks] bip119` |
+| [348](https://github.com/bitcoin/bips/blob/master/bip-0348.md) | `OP_CHECKSIGFROMSTACK` (was `OP_SUCCESS204`, `0xcc`) | tapscript only | `[forks] bip348` |
+
+Each fork is a separate switch with its own activation height, like
+libbitcoin's [`[forks]` section](https://libbitcoin.org/configuration/forks.html).
+**Both are off by default**: with no config, the engine is meant to behave
+exactly like today's Bitcoin Core.
+
+> ⚠️ **Experimental.** This is new consensus code that has had no
+> independent review. A node that enforces rules miners don't enforce can be
+> split off the network. Use regtest or signet. Do not secure real funds with it.
+
+## What it matches
+
+The semantics follow the reference implementations named in the letter:
+
+* CTV: bitcoin/bitcoin PR [#31989](https://github.com/bitcoin/bitcoin/pull/31989) (James O'Beirne) @ `18d71b6`
+* CSFS: bitcoin/bitcoin PR [#32247](https://github.com/bitcoin/bitcoin/pull/32247) @ `ae64dce`
+
+Unlike those two PRs, which both use flag bit 21, the two forks have separate
+flag bits here so they can be enabled independently or together.
+
+## Testing
+
+`cargo test --release` runs:
+
+| Suite | Vectors | Source |
+|---|---:|---|
+| `script_tests.json` (CTV branch) | 1 210 | Core PR #31989 |
+| `script_tests.json` (CSFS branch) | 1 211 | Core PR #32247 |
+| `tx_valid.json` / `tx_invalid.json` (CTV branch) | 139 / 104 | Core PR #31989 |
+| `tx_valid.json` / `tx_invalid.json` (CSFS branch) | 124 / 94 | Core PR #32247 |
+| `sighash.json` (legacy sighash) | 500 | Core |
+| BIP-119 `ctvhash.json` (template hashes) | 400 | bitcoin/bips |
+| BIP-340 vectors run through `OP_CHECKSIGFROMSTACK` | 19 | bitcoin/bips |
+| Crate tests (CSFS rules, sigops budget, CTV+CSFS, config) | 10 | this repo |
+
+The harness re-implements Core's `transaction_tests.cpp` and
+`script_tests.cpp`, including the checks that the listed flags are maximal and
+minimal and the random flag combinations. Exact script error codes are
+compared, not just pass or fail.
+
+Core's unit vectors barely exercise CSFS signature validity, because the
+reference PR tests it in Python functional tests. A CSFS that accepted *any*
+signature, or skipped the sigops budget, would still pass all of Core's JSON
+vectors. The crate tests close that gap. Eight bugs were injected on purpose
+(CSFS accepting any signature, no sigops budget, hashing the message, CSFS
+allowed in segwit v0, CTV ignoring scriptSigs or the input index, and two
+activation bugs). The test suite catches all eight.
+
+### Differential fuzzing against Bitcoin Core
+
+`diff/` is a separate crate that generates random scripts in four contexts:
+bare, P2SH, P2WSH and tapscript. It also randomises consensus flags, version,
+locktime and sequence. Each case runs through opbag and through **Bitcoin
+Core's own interpreter** (`libbitcoinconsensus` v26, built from Core's C++
+sources), and any disagreement is reported:
+
+```
+cd diff && cargo run --release -- 1500000 2
+```
+
+Result so far: 6.2 million cases, **0 disagreements**. As a check, an injected
+off-by-one in `OP_WITHIN` is caught within 300k cases.
+(libbitcoinconsensus has no CTV/CSFS, so this checks the "forks off" baseline.)
+
+## Using it
+
+### Library
+
+```rust
+use opbag::{forks::Config, verify_transaction};
+
+let cfg = Config::from_toml(r#"
+    [forks]
+    bip119 = true
+    bip348 = true
+    [activation]
+    bip119 = 0
+    bip348 = 0
+"#)?;
+verify_transaction(&tx, &spent_outputs, cfg.consensus_flags(height))?; // block validity
+verify_transaction(&tx, &spent_outputs, cfg.policy_flags(height))?;    // mempool policy
+```
+
+### CLI
+
+```
+$ opbag ctv-hash <tx-hex> [input-index]
+$ opbag verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.toml] [--height N] [--policy]
+$ opbag flags --config forks.toml
+```
+
+Example with a bare-CTV vector from Core PR #31989:
+
+```
+$ opbag verify --tx 0200…0000 --spent 2010618b…27cab3:16600 --policy
+INVALID: input 0: DISCOURAGE_UPGRADABLE_NOPS        # today's policy: NOP4 not relayed
+$ opbag verify --tx 0200…0000 --spent 2010618b…27cab3:16600 --policy --config forks.example.toml
+OK (1 input(s), policy)
+$ opbag verify --tx <same tx, one output changed> … --config forks.example.toml
+INVALID: input 0: TEMPLATE_MISMATCH
+```
+
+## Design notes
+
+* **Template hash.** A single SHA256, as in BIP-119, not a double SHA256. The
+  scriptSigs hash is omitted when every scriptSig is empty. The
+  variable-length parts are computed once per transaction (`TxData`), which
+  BIP-119 requires to avoid quadratic hashing.
+* **CSFS.** The message is not hashed (BIP-340 accepts any length). A 32-byte
+  key is checked with BIP-340. An empty signature is a soft `false`. A bad
+  signature makes the script fail. An unknown key type succeeds, but is
+  non-standard. Every non-empty signature consumes 50 units of the BIP-342
+  validation budget.
+* **Policy before activation.** `OP_NOP4` is discouraged by
+  `DISCOURAGE_CHECKTEMPLATEVERIFY` and `0xcc` by `DISCOURAGE_CHECKSIGFROMSTACK`,
+  as in the two PRs. `flags::from_core_policy` translates a flag set written
+  for today's Core, where the generic `DISCOURAGE_UPGRADABLE_NOPS` and
+  `DISCOURAGE_OP_SUCCESS` flags cover these opcodes.
+* After activation, CTV arguments that are not 32 bytes stay NOP-like for
+  future template types, and policy keeps them non-standard.
+
+## What this is not (yet)
+
+This is a script/transaction validation engine, not a full node. It has no
+P2P, UTXO set or block-level checks (sigops cost, weight). To run it as an
+"alternate implementation", it has to be plugged into a Rust node's
+validation path. [Floresta](https://github.com/vinteumorg/Floresta), for
+example, currently delegates script checks to `libbitcoinkernel`, so it would
+need a feature-gated opbag backend. It also needs signet/regtest
+interoperability tests against Bitcoin Inquisition, which ships CTV and CSFS
+on signet.
+
+## License
+
+MIT. The interpreter is a port of Bitcoin Core (MIT, © The Bitcoin Core
+developers). Test vectors are from Bitcoin Core and bitcoin/bips.
+
+---
+
+### En bref (FR)
+
+Moteur de script Bitcoin en Rust : c'est l'interpréteur de Bitcoin Core porté,
+plus CTV (BIP-119) et CSFS (BIP-348). Chacun s'active séparément dans la
+section `[forks]`, et les deux sont désactivés par défaut. Il passe les 3 782
+vecteurs officiels de Core et des BIP. Il a aussi tourné sur 6,2 millions de
+cas aléatoires comparés à l'interpréteur de Core, sans aucune divergence.
+C'est expérimental : à utiliser uniquement sur regtest ou signet.
