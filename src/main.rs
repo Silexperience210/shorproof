@@ -1,11 +1,11 @@
-//! `opbag` command line.
+//! `shorproof` command line.
 //!
 //! ```text
-//! opbag ctv-hash <tx-hex> [input-index]
-//! opbag verify --tx <tx-hex> --spent <scriptpubkey-hex>:<sats> [--spent ...]
+//! shorproof ctv-hash <tx-hex> [input-index]
+//! shorproof verify --tx <tx-hex> --spent <scriptpubkey-hex>:<sats> [--spent ...]
 //!              [--config forks.toml] [--height N] [--policy]
-//! opbag flags [--config forks.toml] [--height N]
-//! opbag p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...
+//! shorproof flags [--config forks.toml] [--height N]
+//! shorproof p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...
 //! ```
 
 #![allow(clippy::manual_is_multiple_of)]
@@ -15,18 +15,18 @@ use std::process::ExitCode;
 use bitcoin::consensus::deserialize;
 use bitcoin::{Amount, ScriptBuf, Transaction, TxOut};
 
-use opbag::flags::{self, Flags};
-use opbag::forks::Config;
+use shorproof::flags::{self, Flags};
+use shorproof::forks::Config;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "opbag — Bitcoin script engine with BIP-119 (CTV) and BIP-348 (CSFS) as [forks] switches
+        "shorproof — Bitcoin script engine with BIP-119 (CTV) and BIP-348 (CSFS) as [forks] switches
 
 USAGE:
-  opbag ctv-hash <tx-hex> [input-index]
-  opbag verify --tx <tx-hex> --spent <spk-hex>:<sats> [--spent ...] [--config FILE] [--height N] [--policy]
-  opbag flags [--config FILE] [--height N]
-  opbag p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...   (BIP-360 output from tapscript leaves)
+  shorproof ctv-hash <tx-hex> [input-index]
+  shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--spent ...] [--config FILE] [--height N] [--policy]
+  shorproof flags [--config FILE] [--height N]
+  shorproof p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...   (BIP-360 output from tapscript leaves)
 
 Without --config, every fork is OFF (today's Bitcoin rules)."
     );
@@ -128,11 +128,11 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                     tx.input.len()
                 ));
             }
-            let h = opbag::ctv::template_hash(&tx, idx);
+            let h = shorproof::ctv::template_hash(&tx, idx);
             println!("{}", hexe(&h));
             println!(
                 "bare CTV scriptPubKey: {}",
-                hexe(&opbag::ctv::bare_ctv_script(&h))
+                hexe(&shorproof::ctv::bare_ctv_script(&h))
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -149,15 +149,15 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                         other => return Err(format!("unknown --hrp {other:?}")),
                     };
                 } else {
-                    leaves.push(opbag::p2mr::Tree::leaf(hexd(a)?));
+                    leaves.push(shorproof::p2mr::Tree::leaf(hexd(a)?));
                 }
             }
             let tree =
-                opbag::p2mr::Tree::balanced(leaves).ok_or("give at least one leaf script")?;
+                shorproof::p2mr::Tree::balanced(leaves).ok_or("give at least one leaf script")?;
             let root = tree.hash();
             println!("merkle root:  {}", hexe(&root));
-            println!("scriptPubKey: {}", hexe(&opbag::p2mr::script_pubkey(&root)));
-            println!("address:      {}", opbag::p2mr::address(&root, hrp));
+            println!("scriptPubKey: {}", hexe(&shorproof::p2mr::script_pubkey(&root)));
+            println!("address:      {}", shorproof::p2mr::address(&root, hrp));
             for ((_, script), cb) in tree.leaves().iter().zip(tree.control_blocks()?) {
                 println!("leaf {}\n  control block {}", hexe(script), hexe(&cb));
             }
@@ -175,7 +175,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         "verify" => {
             let o = parse_opts(&args[1..])?;
             let tx = parse_tx(o.tx.as_deref().ok_or("missing --tx")?)?;
-            if let Err(e) = opbag::check_transaction(&tx) {
+            if let Err(e) = shorproof::check_transaction(&tx) {
                 println!("INVALID (CheckTransaction): {e:?}");
                 return Ok(ExitCode::from(1));
             }
@@ -184,7 +184,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             } else {
                 o.config.consensus_flags(o.height)
             };
-            match opbag::verify_transaction(&tx, &o.spent, f) {
+            match shorproof::verify_transaction(&tx, &o.spent, f) {
                 Ok(()) => {
                     println!(
                         "OK ({} input(s), {})",

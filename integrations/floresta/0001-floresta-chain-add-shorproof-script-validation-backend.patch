@@ -1,22 +1,22 @@
-From 935527483ed98be3f9a2d8f84877ce336588bc22 Mon Sep 17 00:00:00 2001
+From ddd71256c295c5c32cfc1576efedf10bb6e9ecb8 Mon Sep 17 00:00:00 2001
 From: Silexperience <silexperience210@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 23:13:03 +0100
-Subject: [PATCH] floresta-chain: add `opbag` script validation backend
+Subject: [PATCH] floresta-chain: add `shorproof` script validation backend
 
-Adds a Cargo feature `opbag`, mutually exclusive with `bitcoinkernel`, that
-validates input scripts with opbag, a pure-Rust port of Bitcoin Core's
-interpreter. opbag can optionally enforce BIP-119 (CTV), BIP-348 (CSFS) and
+Adds a Cargo feature `shorproof`, mutually exclusive with `bitcoinkernel`, that
+validates input scripts with shorproof, a pure-Rust port of Bitcoin Core's
+interpreter. shorproof can optionally enforce BIP-119 (CTV), BIP-348 (CSFS) and
 BIP-360 (P2MR) through `ChainParams::forks`; all are off by default, which
 gives today's consensus rules.
 
-- consensus: `verify_input_scripts` implemented with opbag::verify_transaction
+- consensus: `verify_input_scripts` implemented with shorproof::verify_transaction
 - chainparams: `get_validation_flags` (same historical flags) + `forks`
 - tests: the kernel-gated script tests (Core tx_valid/tx_invalid vectors,
   legacy script limits, mainnet blocks 367,891 and 866,342 with scripts
-  verified) now also run with `--features opbag`
+  verified) now also run with `--features shorproof`
 
     cargo test -p floresta-chain --no-default-features \
-        --features opbag,flat-chainstore,test-utils --release
+        --features shorproof,flat-chainstore,test-utils --release
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01YZdnwDgqV4bcviNwL8hQ7d
@@ -32,7 +32,7 @@ Claude-Session: https://claude.ai/code/session_01YZdnwDgqV4bcviNwL8hQ7d
  8 files changed, 118 insertions(+), 14 deletions(-)
 
 diff --git a/crates/floresta-chain/Cargo.toml b/crates/floresta-chain/Cargo.toml
-index 74021fb..04f1eb1 100644
+index 74021fb..b9115c4 100644
 --- a/crates/floresta-chain/Cargo.toml
 +++ b/crates/floresta-chain/Cargo.toml
 @@ -23,6 +23,8 @@ crate-type = ["cdylib", "rlib"]
@@ -40,7 +40,7 @@ index 74021fb..04f1eb1 100644
  bitcoin_hashes = { workspace = true }
  bitcoinkernel = { version = "=0.3.0", optional = true }
 +# Alternative, pure-Rust script engine with optional soft forks (CTV, CSFS, P2MR).
-+opbag = { git = "https://github.com/Silexperience210/opbag", optional = true }
++shorproof = { git = "https://github.com/Silexperience210/shorproof", optional = true }
  lru = { version = "=0.18.2", optional = true }
  memmap2 = { version = "=0.9.11", optional = true }
  # Not `workspace = true`, as `floresta-common` below: the workspace takes their default
@@ -48,28 +48,28 @@ index 74021fb..04f1eb1 100644
  default = ["std"]
  std = ["bitcoin/std", "floresta-common/std", "rustreexo/std"]
  bitcoinkernel = ["std", "dep:bitcoinkernel"]
-+# Use opbag instead of bitcoinkernel for script validation. Mutually exclusive
++# Use shorproof instead of bitcoinkernel for script validation. Mutually exclusive
 +# with `bitcoinkernel`.
-+opbag = ["std", "dep:opbag"]
++shorproof = ["std", "dep:shorproof"]
  metrics = ["std", "dep:floresta-metrics"]
  test-utils = ["dep:serde"]
  flat-chainstore = ["std", "dep:memmap2", "dep:lru", "dep:twox-hash"]
 diff --git a/crates/floresta-chain/src/lib.rs b/crates/floresta-chain/src/lib.rs
-index a759954..68dd0f3 100644
+index a759954..4f54fe2 100644
 --- a/crates/floresta-chain/src/lib.rs
 +++ b/crates/floresta-chain/src/lib.rs
 @@ -23,6 +23,9 @@
  #![cfg_attr(not(test), no_std)]
  #![cfg_attr(not(test), deny(clippy::unwrap_used))]
  
-+#[cfg(all(feature = "bitcoinkernel", feature = "opbag"))]
-+compile_error!("features `bitcoinkernel` and `opbag` are mutually exclusive script backends");
++#[cfg(all(feature = "bitcoinkernel", feature = "shorproof"))]
++compile_error!("features `bitcoinkernel` and `shorproof` are mutually exclusive script backends");
 +
  pub mod extensions;
  pub use extensions::DnsSeed;
  
 diff --git a/crates/floresta-chain/src/pruned_utreexo/chain_state.rs b/crates/floresta-chain/src/pruned_utreexo/chain_state.rs
-index 1f4481f..6e9d568 100644
+index 1f4481f..fc7cd6b 100644
 --- a/crates/floresta-chain/src/pruned_utreexo/chain_state.rs
 +++ b/crates/floresta-chain/src/pruned_utreexo/chain_state.rs
 @@ -1149,11 +1149,11 @@ impl<PersistedState: ChainStore> ChainState<PersistedState> {
@@ -77,12 +77,12 @@ index 1f4481f..6e9d568 100644
              self.previous_median_time_past(&block.header)
          })?;
 -        #[cfg(feature = "bitcoinkernel")]
-+        #[cfg(any(feature = "bitcoinkernel", feature = "opbag"))]
++        #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
          let flags = consensus
              .parameters
              .get_validation_flags(height, block.block_hash());
 -        #[cfg(not(feature = "bitcoinkernel"))]
-+        #[cfg(not(any(feature = "bitcoinkernel", feature = "opbag")))]
++        #[cfg(not(any(feature = "bitcoinkernel", feature = "shorproof")))]
          let flags = consensus.parameters.get_sigop_flags(block.block_hash());
          let verify_script = self.verify_script(height)?;
  
@@ -91,22 +91,22 @@ index 1f4481f..6e9d568 100644
  
      #[test]
 -    #[cfg(feature = "bitcoinkernel")]
-+    #[cfg(any(feature = "bitcoinkernel", feature = "opbag"))]
++    #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
      fn malleated_other_script_rejects_proof_not_block() {
          assert_malleated_leaf_rejects_proof(true);
      }
 diff --git a/crates/floresta-chain/src/pruned_utreexo/chainparams.rs b/crates/floresta-chain/src/pruned_utreexo/chainparams.rs
-index d5efb33..4c66fe4 100644
+index d5efb33..8c4702d 100644
 --- a/crates/floresta-chain/src/pruned_utreexo/chainparams.rs
 +++ b/crates/floresta-chain/src/pruned_utreexo/chainparams.rs
 @@ -32,6 +32,12 @@ const VERIFY_NONE: u32 = 0;
  pub(super) const VERIFY_P2SH: u32 = 1 << 0;
  pub(super) const VERIFY_WITNESS: u32 = 1 << 11;
  
-+#[cfg(feature = "opbag")]
++#[cfg(feature = "shorproof")]
 +const _: () = {
-+    assert!(VERIFY_P2SH == opbag::flags::P2SH);
-+    assert!(VERIFY_WITNESS == opbag::flags::WITNESS);
++    assert!(VERIFY_P2SH == shorproof::flags::P2SH);
++    assert!(VERIFY_WITNESS == shorproof::flags::WITNESS);
 +};
 +
  #[cfg(feature = "bitcoinkernel")]
@@ -117,10 +117,10 @@ index d5efb33..4c66fe4 100644
      /// Whether we should enforce BIP-094 "Testnet 4" rules
      pub enforce_bip94: bool,
 +
-+    /// Optional soft forks enforced by the opbag script engine (CTV, CSFS, P2MR).
++    /// Optional soft forks enforced by the shorproof script engine (CTV, CSFS, P2MR).
 +    /// All off by default, i.e. today's Bitcoin rules.
-+    #[cfg(feature = "opbag")]
-+    pub forks: opbag::forks::Config,
++    #[cfg(feature = "shorproof")]
++    pub forks: shorproof::forks::Config,
  }
  
  /// If enabled, the node will assume that the provided Utreexo state is valid, and will
@@ -129,11 +129,11 @@ index d5efb33..4c66fe4 100644
      }
  
 -    #[cfg(not(feature = "bitcoinkernel"))]
-+    #[cfg(feature = "opbag")]
++    #[cfg(feature = "shorproof")]
 +    /// Returns the script verification flags for a given block hash and height: the same
-+    /// historical flags as with bitcoinkernel, plus the configured opbag soft forks.
++    /// historical flags as with bitcoinkernel, plus the configured shorproof soft forks.
 +    pub fn get_validation_flags(&self, height: u32, hash: BlockHash) -> u32 {
-+        use opbag::flags;
++        use shorproof::flags;
 +
 +        if let Some(flag) = self.exceptions.get(&hash) {
 +            return *flag;
@@ -156,7 +156,7 @@ index d5efb33..4c66fe4 100644
 +        f | self.forks.fork_flags(height)
 +    }
 +
-+    #[cfg(not(any(feature = "bitcoinkernel", feature = "opbag")))]
++    #[cfg(not(any(feature = "bitcoinkernel", feature = "shorproof")))]
      /// Returns the flags relevant to contextual sigop accounting.
      pub(crate) fn get_sigop_flags(&self, hash: BlockHash) -> u32 {
          self.exceptions
@@ -164,8 +164,8 @@ index d5efb33..4c66fe4 100644
                  csv_activation_height: 419_328,
                  exceptions,
                  enforce_bip94: false,
-+                #[cfg(feature = "opbag")]
-+                forks: opbag::forks::Config::default(),
++                #[cfg(feature = "shorproof")]
++                forks: shorproof::forks::Config::default(),
              },
              Network::Testnet => Self {
                  params: Params::new(network),
@@ -173,8 +173,8 @@ index d5efb33..4c66fe4 100644
                  csv_activation_height: 770_112,
                  exceptions,
                  enforce_bip94: false,
-+                #[cfg(feature = "opbag")]
-+                forks: opbag::forks::Config::default(),
++                #[cfg(feature = "shorproof")]
++                forks: shorproof::forks::Config::default(),
              },
              Network::Testnet4 => Self {
                  params: Params::new(network),
@@ -182,8 +182,8 @@ index d5efb33..4c66fe4 100644
                  csv_activation_height: 1,
                  exceptions,
                  enforce_bip94: true,
-+                #[cfg(feature = "opbag")]
-+                forks: opbag::forks::Config::default(),
++                #[cfg(feature = "shorproof")]
++                forks: shorproof::forks::Config::default(),
              },
              Network::Signet => Self {
                  params: Params::new(network),
@@ -191,8 +191,8 @@ index d5efb33..4c66fe4 100644
                  segwit_activation_height: 1,
                  exceptions,
                  enforce_bip94: false,
-+                #[cfg(feature = "opbag")]
-+                forks: opbag::forks::Config::default(),
++                #[cfg(feature = "shorproof")]
++                forks: shorproof::forks::Config::default(),
              },
              Network::Regtest => Self {
                  params: Params::new(network),
@@ -200,13 +200,13 @@ index d5efb33..4c66fe4 100644
                  segwit_activation_height: 0,
                  exceptions,
                  enforce_bip94: false,
-+                #[cfg(feature = "opbag")]
-+                forks: opbag::forks::Config::default(),
++                #[cfg(feature = "shorproof")]
++                forks: shorproof::forks::Config::default(),
              },
          }
      }
 diff --git a/crates/floresta-chain/src/pruned_utreexo/consensus.rs b/crates/floresta-chain/src/pruned_utreexo/consensus.rs
-index 0a5d947..4eb7f50 100644
+index 0a5d947..259415f 100644
 --- a/crates/floresta-chain/src/pruned_utreexo/consensus.rs
 +++ b/crates/floresta-chain/src/pruned_utreexo/consensus.rs
 @@ -547,7 +547,7 @@ impl Consensus {
@@ -214,7 +214,7 @@ index 0a5d947..4eb7f50 100644
  
          // Verify the tx script
 -        #[cfg(feature = "bitcoinkernel")]
-+        #[cfg(any(feature = "bitcoinkernel", feature = "opbag"))]
++        #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
          if _verify_script {
              Self::verify_input_scripts(transaction, &spent_utxos, _flags)?;
          }
@@ -222,9 +222,9 @@ index 0a5d947..4eb7f50 100644
          Ok(())
      }
  
-+    #[cfg(feature = "opbag")]
-+    /// Verifies each input script with opbag, against the transaction-local UTXOs, in input
-+    /// order. `flags` uses Bitcoin Core's bit layout, plus opbag's soft-fork bits when enabled.
++    #[cfg(feature = "shorproof")]
++    /// Verifies each input script with shorproof, against the transaction-local UTXOs, in input
++    /// order. `flags` uses Bitcoin Core's bit layout, plus shorproof's soft-fork bits when enabled.
 +    fn verify_input_scripts(
 +        transaction: &Transaction,
 +        spent_utxos: &[UtxoData],
@@ -232,7 +232,7 @@ index 0a5d947..4eb7f50 100644
 +    ) -> Result<(), BlockchainError> {
 +        let txid = || transaction.compute_txid();
 +        let spent: Vec<_> = spent_utxos.iter().map(|utxo| utxo.txout.clone()).collect();
-+        opbag::verify_transaction(transaction, &spent, flags)
++        shorproof::verify_transaction(transaction, &spent, flags)
 +            .map_err(|e| tx_err!(txid, ScriptValidationError, e.to_string()))?;
 +        Ok(())
 +    }
@@ -245,7 +245,7 @@ index 0a5d947..4eb7f50 100644
      }
  
 -    #[cfg(feature = "bitcoinkernel")]
-+    #[cfg(any(feature = "bitcoinkernel", feature = "opbag"))]
++    #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
      /// Some made up transactions that test our script limits checks.
      /// Here's what is wrong with each transaction:
      ///     - tx1: Too many ops (512, should be <= 201)
@@ -254,7 +254,7 @@ index 0a5d947..4eb7f50 100644
  
      #[test]
 -    #[cfg(feature = "bitcoinkernel")]
-+    #[cfg(any(feature = "bitcoinkernel", feature = "opbag"))]
++    #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
      fn script_verified_transaction_consumes_inputs() {
          // Transaction extracted from https://learnmeabitcoin.com/explorer/tx/0094492b6f010a5e39c2aacc97396ce9b6082dc733a7b4151ccdbd580f789278
          // Mock data for testing
@@ -272,7 +272,7 @@ index 0a5d947..4eb7f50 100644
  
      // Test cases for Bitcoin script limits in the format <spending_tx>:<prevout>.
 -    #[cfg(feature = "bitcoinkernel")]
-+    #[cfg(any(feature = "bitcoinkernel", feature = "opbag"))]
++    #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
      fn create_case(case: &str) -> (Transaction, HashMap<OutPoint, UtxoData>) {
          let Some((spending, prevout)) = case.split_once(':') else {
              panic!("Invalid case: {case}");
@@ -281,10 +281,10 @@ index 0a5d947..4eb7f50 100644
  
      #[cfg(feature = "bitcoinkernel")]
 +    const VERIFY_ALL_PRE_TAPROOT: u32 = bitcoinkernel::VERIFY_ALL_PRE_TAPROOT;
-+    #[cfg(feature = "opbag")]
-+    const VERIFY_ALL_PRE_TAPROOT: u32 = opbag::flags::MANDATORY & !opbag::flags::TAPROOT;
++    #[cfg(feature = "shorproof")]
++    const VERIFY_ALL_PRE_TAPROOT: u32 = shorproof::flags::MANDATORY & !shorproof::flags::TAPROOT;
 +
-+    #[cfg(any(feature = "bitcoinkernel", feature = "opbag"))]
++    #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
      #[test]
      fn test_transaction_validation_legacy() {
          let expected = [false, true, false, false, true, false, false];
@@ -298,7 +298,7 @@ index 0a5d947..4eb7f50 100644
  
              let expected = valid.next().unwrap();
 diff --git a/crates/floresta-chain/src/pruned_utreexo/partial_chain.rs b/crates/floresta-chain/src/pruned_utreexo/partial_chain.rs
-index b158372..baaf638 100644
+index b158372..3db0abf 100644
 --- a/crates/floresta-chain/src/pruned_utreexo/partial_chain.rs
 +++ b/crates/floresta-chain/src/pruned_utreexo/partial_chain.rs
 @@ -240,12 +240,12 @@ impl PartialChainStateInner {
@@ -306,18 +306,18 @@ index b158372..baaf638 100644
          let verify_script = self.assume_valid;
  
 -        #[cfg(feature = "bitcoinkernel")]
-+        #[cfg(any(feature = "bitcoinkernel", feature = "opbag"))]
++        #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
          let flags = self
              .chain_params()
              .get_validation_flags(height, block.block_hash());
  
 -        #[cfg(not(feature = "bitcoinkernel"))]
-+        #[cfg(not(any(feature = "bitcoinkernel", feature = "opbag")))]
++        #[cfg(not(any(feature = "bitcoinkernel", feature = "shorproof")))]
          let flags = self.chain_params().get_sigop_flags(block.block_hash());
  
          Consensus::verify_block_transactions(
 diff --git a/crates/floresta-chain/tests/transaction_tests.rs b/crates/floresta-chain/tests/transaction_tests.rs
-index be0e1a9..a211659 100644
+index be0e1a9..d9df07e 100644
 --- a/crates/floresta-chain/tests/transaction_tests.rs
 +++ b/crates/floresta-chain/tests/transaction_tests.rs
 @@ -4,7 +4,10 @@
@@ -326,7 +326,7 @@ index be0e1a9..a211659 100644
  
 -#![cfg(all(feature = "bitcoinkernel", feature = "test-utils"))]
 +#![cfg(all(
-+    any(feature = "bitcoinkernel", feature = "opbag"),
++    any(feature = "bitcoinkernel", feature = "shorproof"),
 +    feature = "test-utils"
 +))]
  
@@ -342,13 +342,13 @@ index be0e1a9..a211659 100644
  use floresta_chain::pruned_utreexo::consensus::Consensus;
  use floresta_chain::pruned_utreexo::consensus::LockTimeCutoff;
  use floresta_chain::pruned_utreexo::utxo_data::UtxoData;
-+#[cfg(feature = "opbag")]
-+use opbag::flags::MANDATORY as VERIFY_ALL;
++#[cfg(feature = "shorproof")]
++use shorproof::flags::MANDATORY as VERIFY_ALL;
  use serde_json::Value;
  use util::VERIFY_FLAGS_COUNT;
  use util::exclude_individual_flags;
 diff --git a/crates/floresta-chain/tests/util.rs b/crates/floresta-chain/tests/util.rs
-index 1e7ccfc..282f450 100644
+index 1e7ccfc..50bfeb9 100644
 --- a/crates/floresta-chain/tests/util.rs
 +++ b/crates/floresta-chain/tests/util.rs
 @@ -1,16 +1,38 @@
@@ -356,7 +356,7 @@ index 1e7ccfc..282f450 100644
  
 -#![cfg(all(feature = "bitcoinkernel", feature = "test-utils"))]
 +#![cfg(all(
-+    any(feature = "bitcoinkernel", feature = "opbag"),
++    any(feature = "bitcoinkernel", feature = "shorproof"),
 +    feature = "test-utils"
 +))]
  #![allow(clippy::manual_is_multiple_of)]
@@ -376,18 +376,18 @@ index 1e7ccfc..282f450 100644
 +#[cfg(feature = "bitcoinkernel")]
  use bitcoinkernel::VERIFY_WITNESS;
 +// Same bit layout as Bitcoin Core / bitcoinkernel.
-+#[cfg(feature = "opbag")]
-+use opbag::flags::CHECKLOCKTIMEVERIFY as VERIFY_CHECKLOCKTIMEVERIFY;
-+#[cfg(feature = "opbag")]
-+use opbag::flags::CHECKSEQUENCEVERIFY as VERIFY_CHECKSEQUENCEVERIFY;
-+#[cfg(feature = "opbag")]
-+use opbag::flags::DERSIG as VERIFY_DERSIG;
-+#[cfg(feature = "opbag")]
-+use opbag::flags::NULLDUMMY as VERIFY_NULLDUMMY;
-+#[cfg(feature = "opbag")]
-+use opbag::flags::P2SH as VERIFY_P2SH;
-+#[cfg(feature = "opbag")]
-+use opbag::flags::WITNESS as VERIFY_WITNESS;
++#[cfg(feature = "shorproof")]
++use shorproof::flags::CHECKLOCKTIMEVERIFY as VERIFY_CHECKLOCKTIMEVERIFY;
++#[cfg(feature = "shorproof")]
++use shorproof::flags::CHECKSEQUENCEVERIFY as VERIFY_CHECKSEQUENCEVERIFY;
++#[cfg(feature = "shorproof")]
++use shorproof::flags::DERSIG as VERIFY_DERSIG;
++#[cfg(feature = "shorproof")]
++use shorproof::flags::NULLDUMMY as VERIFY_NULLDUMMY;
++#[cfg(feature = "shorproof")]
++use shorproof::flags::P2SH as VERIFY_P2SH;
++#[cfg(feature = "shorproof")]
++use shorproof::flags::WITNESS as VERIFY_WITNESS;
  pub use script_asm::ParseScriptError;
  pub use script_asm::parse_script;
  

@@ -1,4 +1,4 @@
-//! Differential fuzzer: random scripts, run through both opbag (CTV/CSFS off)
+//! Differential fuzzer: random scripts, run through both shorproof (CTV/CSFS off)
 //! and Bitcoin Core's own interpreter (libbitcoinconsensus, Core v26), with
 //! random consensus flags. Any disagreement is printed and counted.
 //!
@@ -11,11 +11,11 @@ use bitcoin::hashes::{hash160, sha256, Hash};
 use bitcoin::transaction::Version;
 use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness};
 
-use opbag::flags::{self, Flags};
-use opbag::interpreter::{single_leaf_taproot, Checker};
-use opbag::opcodes::*;
-use opbag::script::push_data;
-use opbag::{verify_script, TxData};
+use shorproof::flags::{self, Flags};
+use shorproof::interpreter::{single_leaf_taproot, Checker};
+use shorproof::opcodes::*;
+use shorproof::script::push_data;
+use shorproof::{verify_script, TxData};
 
 mod signed;
 
@@ -221,7 +221,7 @@ fn main() {
         let fl = rand_flags(&mut r);
         let spent = TxOut { value: Amount::from_sat(amount), script_pubkey: ScriptBuf::from_bytes(spk.clone()) };
 
-        // opbag
+        // shorproof
         let txdata = TxData::new(&tx, vec![spent.clone()]);
         let checker = Checker { tx: &tx, n_in: 0, amount: amount as i64, txdata: &txdata };
         let ours = verify_script(&script_sig, &spk, &witness, fl, &checker);
@@ -240,7 +240,7 @@ fn main() {
             mismatches += 1;
             if mismatches <= 10 {
                 println!(
-                    "MISMATCH #{i} ctx={ctx} flags={fl:#x} core={core:?} opbag={ours:?}\n  spk={}\n  sig={}\n  wit={:?}",
+                    "MISMATCH #{i} ctx={ctx} flags={fl:#x} core={core:?} shorproof={ours:?}\n  spk={}\n  sig={}\n  wit={:?}",
                     hex(&spk),
                     hex(&script_sig),
                     witness.iter().map(|w| hex(w)).collect::<Vec<_>>()

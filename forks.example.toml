@@ -1,4 +1,4 @@
-# opbag soft-fork switches (same idea as libbitcoin's [forks] section).
+# shorproof soft-fork switches (same idea as libbitcoin's [forks] section).
 # Everything defaults to OFF: without this file you run today's Bitcoin rules.
 #
 # WARNING: enforcing rules that miners do not enforce can fork your node off

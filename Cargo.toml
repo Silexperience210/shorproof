@@ -1,10 +1,10 @@
 [package]
-name = "opbag"
+name = "shorproof"
 version = "0.1.0"
 edition = "2024"
 description = "Bitcoin script engine (port of Bitcoin Core) with BIP-119 CTV and BIP-348 CSFS as [forks] switches"
 license = "MIT"
-repository = "https://github.com/Silexperience210/opbag"
+repository = "https://github.com/Silexperience210/shorproof"
 keywords = ["bitcoin", "script", "ctv", "csfs", "covenants"]
 categories = ["cryptography::cryptocurrencies"]
 rust-version = "1.85"

@@ -1,42 +1,42 @@
-# opbag inside Floresta
+# shorproof inside Floresta
 
-`0001-floresta-chain-add-opbag-script-validation-backend.patch` adds an
-`opbag` Cargo feature to `floresta-chain`
+`0001-floresta-chain-add-shorproof-script-validation-backend.patch` adds an
+`shorproof` Cargo feature to `floresta-chain`
 ([getfloresta/Floresta](https://github.com/vinteumorg/Floresta), tested on
-`29f8ea2`, 7 Dec 2026). With it, Floresta validates input scripts with opbag
+`29f8ea2`, 7 Dec 2026). With it, Floresta validates input scripts with shorproof
 instead of `libbitcoinkernel`. It is the first step from "script engine" to
 "alternative client".
 
 ```sh
 git clone https://github.com/vinteumorg/Floresta && cd Floresta
 git checkout 29f8ea2
-git am /path/to/0001-floresta-chain-add-opbag-script-validation-backend.patch
-# Until opbag is published at github.com/Silexperience210/opbag, point the
+git am /path/to/0001-floresta-chain-add-shorproof-script-validation-backend.patch
+# Until shorproof is published at github.com/Silexperience210/shorproof, point the
 # dependency at a local checkout in crates/floresta-chain/Cargo.toml:
-#   opbag = { path = "/path/to/opbag", optional = true }
+#   shorproof = { path = "/path/to/shorproof", optional = true }
 cargo test -p floresta-chain --no-default-features \
-    --features opbag,flat-chainstore,test-utils --release
+    --features shorproof,flat-chainstore,test-utils --release
 ```
 
 ## What was checked
 
-With `--features opbag`, all **224** floresta-chain tests pass, including the
+With `--features shorproof`, all **224** floresta-chain tests pass, including the
 ones that were previously kernel-only:
 
 * `test_validate_full_block` validates mainnet block **866,342** with every
-  script checked by opbag: 4,863 transactions and 7,972 inputs.
+  script checked by shorproof: 4,863 transactions and 7,972 inputs.
 * `test_validate_many_inputs_block` does the same for mainnet block
   **367,891**: 419 transactions and 20,817 inputs.
 * `test_reject_block_with_too_many_sigops` (mainnet block 783,426).
 * Floresta's own harness over Core's `tx_valid.json` / `tx_invalid.json`.
 * Script-limit tests and the Utreexo proof-malleation test.
 
-As a sanity check, a deliberately broken opbag build makes
+As a sanity check, a deliberately broken shorproof build makes
 `test_validate_full_block` fail, so the engine really is in the loop.
 
 ## Enabling the soft forks
 
-`ChainParams` gains a `forks: opbag::forks::Config` field. It is off by
+`ChainParams` gains a `forks: shorproof::forks::Config` field. It is off by
 default, which gives today's rules exactly. A node that sets it, for example
 `bip119 = true` with an activation height, enforces CTV from that height.
 

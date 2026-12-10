@@ -1,4 +1,4 @@
-//! # opbag — the opcodes, in the bag
+//! # shorproof — the opcodes, in the bag
 //!
 //! A Rust Bitcoin script engine that ports Bitcoin Core's interpreter and adds
 //! the two soft forks requested by the ctv-csfs.com letter, each behind its own

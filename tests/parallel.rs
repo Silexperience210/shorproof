@@ -6,11 +6,11 @@ use bitcoin::hashes::Hash;
 use bitcoin::transaction::Version;
 use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness};
 
-use opbag::error::ScriptError;
-use opbag::flags;
-use opbag::opcodes::*;
-use opbag::script::push_data;
-use opbag::{VerifyError, ctv, verify_transaction, verify_transactions_parallel};
+use shorproof::error::ScriptError;
+use shorproof::flags;
+use shorproof::opcodes::*;
+use shorproof::script::push_data;
+use shorproof::{VerifyError, ctv, verify_transaction, verify_transactions_parallel};
 
 /// A transaction with `n` bare-CTV inputs, each committing to this exact tx.
 fn ctv_tx(seed: u8, n: usize) -> (Transaction, Vec<TxOut>) {

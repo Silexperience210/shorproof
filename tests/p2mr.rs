@@ -11,14 +11,14 @@ use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, T
 use secp256k1::Keypair;
 use serde_json::Value;
 
-use opbag::error::ScriptError;
-use opbag::flags::{self, Flags};
-use opbag::forks::Config;
-use opbag::opcodes::*;
-use opbag::p2mr::{self, Tree};
-use opbag::script::push_data;
-use opbag::sighash::{TaprootSpend, taproot_sighash};
-use opbag::{TxData, VerifyError, ctv, verify_transaction};
+use shorproof::error::ScriptError;
+use shorproof::flags::{self, Flags};
+use shorproof::forks::Config;
+use shorproof::opcodes::*;
+use shorproof::p2mr::{self, Tree};
+use shorproof::script::push_data;
+use shorproof::sighash::{TaprootSpend, taproot_sighash};
+use shorproof::{TxData, VerifyError, ctv, verify_transaction};
 
 const P2MR_ON: Flags = flags::MANDATORY | flags::P2MR;
 
@@ -78,7 +78,7 @@ fn check_construction(file: &str) -> usize {
         let leaf_hashes: Vec<String> = tree
             .leaves()
             .iter()
-            .map(|(v, s)| hex::encode(opbag::interpreter::tapleaf_hash(v & 0xfe, s)))
+            .map(|(v, s)| hex::encode(shorproof::interpreter::tapleaf_hash(v & 0xfe, s)))
             .collect();
         let want: Vec<String> = inter["leafHashes"]
             .as_array()
@@ -322,7 +322,7 @@ fn p2mr_bag_secp256k1_ctv_csfs() {
 
     // Path 0: secp256k1 Schnorr signature (BIP-342 sighash, ext_flag = 1).
     let txdata = TxData::new(&base, spent.clone());
-    let leaf0 = opbag::interpreter::tapleaf_hash(0xc0, &l0);
+    let leaf0 = shorproof::interpreter::tapleaf_hash(0xc0, &l0);
     let msg = taproot_sighash(
         &base,
         0,

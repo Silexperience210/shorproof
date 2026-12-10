@@ -13,13 +13,13 @@ use bitcoin::transaction::Version;
 use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness};
 use secp256k1::Keypair;
 
-use opbag::error::ScriptError;
-use opbag::flags::{self, Flags};
-use opbag::forks::Config;
-use opbag::interpreter::single_leaf_taproot;
-use opbag::opcodes::*;
-use opbag::script::{push_data, push_int};
-use opbag::{VerifyError, ctv, verify_transaction};
+use shorproof::error::ScriptError;
+use shorproof::flags::{self, Flags};
+use shorproof::forks::Config;
+use shorproof::interpreter::single_leaf_taproot;
+use shorproof::opcodes::*;
+use shorproof::script::{push_data, push_int};
+use shorproof::{VerifyError, ctv, verify_transaction};
 
 const ALL_ON: Flags = flags::MANDATORY | flags::CHECKTEMPLATEVERIFY | flags::CHECKSIGFROMSTACK;
 

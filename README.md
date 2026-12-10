@@ -1,9 +1,9 @@
-# opbag — the opcodes, in the bag
+# shorproof — the opcodes, in the bag
 
 > *"Happy to run an alternate implementation that just puts the opcodes in the bag."*
 > — James O'Beirne, 10 Dec 2026
 
-`opbag` is a Bitcoin script engine in Rust. It ports Bitcoin Core's
+`shorproof` is a Bitcoin script engine in Rust. It ports Bitcoin Core's
 interpreter and adds the two soft forks requested by the
 [ctv-csfs.com](https://ctv-csfs.com) letter:
 
@@ -82,7 +82,7 @@ failing. All five are caught.
 
 `diff/` is a separate crate that generates random scripts in four contexts:
 bare, P2SH, P2WSH and tapscript. It also randomises consensus flags, version,
-locktime and sequence. Each case runs through opbag and through **Bitcoin
+locktime and sequence. Each case runs through shorproof and through **Bitcoin
 Core's own interpreter** (`libbitcoinconsensus` v26, built from Core's C++
 sources), and any disagreement is reported:
 
@@ -95,7 +95,7 @@ off-by-one in `OP_WITHIN` is caught within 300k cases.
 (libbitcoinconsensus has no CTV/CSFS, so this checks the "forks off" baseline.)
 
 Random scripts never carry a *valid* signature, so a second mode signs each
-case with opbag's own sighash code and asks Core to verify it:
+case with shorproof's own sighash code and asks Core to verify it:
 
 ```
 cd diff && cargo run --release -- signed 250000 11
@@ -114,10 +114,10 @@ zeroed, the SINGLE "one" hash removed.
 
 `integrations/floresta/` holds a patch for
 [Floresta](https://github.com/vinteumorg/Floresta) (Rust, Utreexo) that adds
-an `opbag` feature as an alternative to `libbitcoinkernel` for script
+an `shorproof` feature as an alternative to `libbitcoinkernel` for script
 validation. With it, all 224 floresta-chain tests pass, including full
 validation of **mainnet blocks 866,342 (7,972 inputs) and 367,891 (20,817
-inputs)** with every script checked by opbag. See
+inputs)** with every script checked by shorproof. See
 `integrations/floresta/README.md`.
 
 ## Performance
@@ -126,7 +126,7 @@ inputs)** with every script checked by opbag. See
 The verification work is the same, but libbitcoinconsensus also
 deserializes the transaction on every call:
 
-| | opbag | Core (libbitcoinconsensus) |
+| | shorproof | Core (libbitcoinconsensus) |
 |---|---:|---:|
 | bare / P2SH / P2WSH (ECDSA) | 57 / 66 / 73 | 58 / 72 / 87 |
 | tapscript / key path (Schnorr) | 80 / 38 | 84 / 44 |
@@ -140,7 +140,7 @@ lowest failing transaction deterministically. It runs 1.75x faster on 2 cores.
 ### Library
 
 ```rust
-use opbag::{forks::Config, verify_transaction};
+use shorproof::{forks::Config, verify_transaction};
 
 let cfg = Config::from_toml(r#"
     [forks]
@@ -159,20 +159,20 @@ verify_transaction(&tx, &spent_outputs, cfg.policy_flags(height))?;    // mempoo
 ### CLI
 
 ```
-$ opbag ctv-hash <tx-hex> [input-index]
-$ opbag verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.toml] [--height N] [--policy]
-$ opbag flags --config forks.toml
-$ opbag p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...   # P2MR address + control blocks
+$ shorproof ctv-hash <tx-hex> [input-index]
+$ shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.toml] [--height N] [--policy]
+$ shorproof flags --config forks.toml
+$ shorproof p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...   # P2MR address + control blocks
 ```
 
 Example with a bare-CTV vector from Core PR #31989:
 
 ```
-$ opbag verify --tx 0200…0000 --spent 2010618b…27cab3:16600 --policy
+$ shorproof verify --tx 0200…0000 --spent 2010618b…27cab3:16600 --policy
 INVALID: input 0: DISCOURAGE_UPGRADABLE_NOPS        # today's policy: NOP4 not relayed
-$ opbag verify --tx 0200…0000 --spent 2010618b…27cab3:16600 --policy --config forks.example.toml
+$ shorproof verify --tx 0200…0000 --spent 2010618b…27cab3:16600 --policy --config forks.example.toml
 OK (1 input(s), policy)
-$ opbag verify --tx <same tx, one output changed> … --config forks.example.toml
+$ shorproof verify --tx <same tx, one output changed> … --config forks.example.toml
 INVALID: input 0: TEMPLATE_MISMATCH
 ```
 
@@ -207,7 +207,7 @@ INVALID: input 0: TEMPLATE_MISMATCH
 
 ## What this is not (yet)
 
-opbag on its own is a script/transaction validation engine. The node parts
+shorproof on its own is a script/transaction validation engine. The node parts
 (P2P, UTXO set, block checks) come from the host node. The Floresta patch
 above provides them. Still to do: wire `forks` to a `florestad` option, and
 sync a node against Bitcoin Inquisition's signet. Neither can be done from

@@ -1,4 +1,4 @@
-//! Conformance: run Bitcoin Core's own test vectors against opbag.
+//! Conformance: run Bitcoin Core's own test vectors against shorproof.
 //!
 //! Vectors come from the two reference branches named in the ctv-csfs.com letter:
 //! * `core-ctv/`  — bitcoin/bitcoin PR #31989 (CTV, by James O'Beirne) @ 18d71b6
@@ -19,12 +19,12 @@ use bitcoin::transaction::Version;
 use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness};
 use serde_json::Value;
 
-use opbag::error::ScriptError;
-use opbag::flags::{self, Flags};
-use opbag::interpreter::{Checker, single_leaf_taproot};
-use opbag::script::parse_asm;
-use opbag::sighash::{TxData, legacy_sighash};
-use opbag::{check_transaction, verify_script};
+use shorproof::error::ScriptError;
+use shorproof::flags::{self, Flags};
+use shorproof::interpreter::{Checker, single_leaf_taproot};
+use shorproof::script::parse_asm;
+use shorproof::sighash::{TxData, legacy_sighash};
+use shorproof::{check_transaction, verify_script};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -48,7 +48,7 @@ struct Branch {
     translate: fn(Flags) -> Flags,
     /// Flag names this branch spells differently.
     aliases: &'static [(&'static str, Flags)],
-    /// Soft forks the branch has but opbag deliberately does not implement
+    /// Soft forks the branch has but shorproof deliberately does not implement
     /// (vectors that name them are reported as skipped, never silently passed).
     out_of_scope: &'static [&'static str],
 }
@@ -611,7 +611,7 @@ fn bip119_template_hash_vectors() {
         assert_eq!(idx.len(), res.len());
         for (i, r) in idx.iter().zip(res) {
             rep.run += 1;
-            let got = opbag::ctv::template_hash(&tx, i.as_u64().unwrap() as u32);
+            let got = shorproof::ctv::template_hash(&tx, i.as_u64().unwrap() as u32);
             if hex::encode(got) != r.as_str().unwrap() {
                 rep.fail(format!("index {i}: got {}, want {}", hex::encode(got), r));
             }

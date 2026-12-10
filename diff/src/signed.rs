@@ -2,7 +2,7 @@
 //!
 //! Random scripts never produce a valid signature, so they cannot tell whether
 //! two implementations compute the same signature hash. Here each case is
-//! signed with opbag's own sighash code (legacy, BIP-143, BIP-341/342; every
+//! signed with shorproof's own sighash code (legacy, BIP-143, BIP-341/342; every
 //! hash type, OP_CODESEPARATOR, FindAndDelete, the SIGHASH_SINGLE bug, annex,
 //! key path) and then run through Bitcoin Core. If Core accepts, the two
 //! sighash implementations agree on that case. A share of the cases is then
@@ -16,12 +16,12 @@ use bitcoin::transaction::Version;
 use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness};
 use secp256k1::{Keypair, Message, Scalar, SecretKey};
 
-use opbag::flags::{self, Flags};
-use opbag::interpreter::{single_leaf_taproot, taptweak_hash, tapleaf_hash, Checker, TAPROOT_LEAF_TAPSCRIPT};
-use opbag::opcodes::*;
-use opbag::script::{push_data, push_int};
-use opbag::sighash::{legacy_sighash, segwit_v0_sighash, taproot_sighash, TaprootSpend};
-use opbag::{verify_script, TxData};
+use shorproof::flags::{self, Flags};
+use shorproof::interpreter::{single_leaf_taproot, taptweak_hash, tapleaf_hash, Checker, TAPROOT_LEAF_TAPSCRIPT};
+use shorproof::opcodes::*;
+use shorproof::script::{push_data, push_int};
+use shorproof::sighash::{legacy_sighash, segwit_v0_sighash, taproot_sighash, TaprootSpend};
+use shorproof::{verify_script, TxData};
 
 use crate::{hex, Rng};
 
@@ -419,18 +419,18 @@ fn mutate(r: &mut Rng, c: &mut Case) -> &'static str {
     }
 }
 
-/// Time per-input verification, opbag vs Bitcoin Core, on unmutated signed cases.
+/// Time per-input verification, shorproof vs Bitcoin Core, on unmutated signed cases.
 pub fn bench(per_ctx: usize, seed: u64) {
     let mut r = Rng(seed);
     let ctxs = [Ctx::Bare, Ctx::P2sh, Ctx::P2wsh, Ctx::Tapscript, Ctx::KeyPath];
     // Warm up both libraries (context creation, caches) before timing.
     for _ in 0..500 {
         let c = ecdsa_case(&mut r, Ctx::Bare);
-        let _ = opbag::verify_transaction(&c.tx, &c.spent, flags::MANDATORY);
+        let _ = shorproof::verify_transaction(&c.tx, &c.spent, flags::MANDATORY);
         let raw = serialize(&c.tx);
         let _ = bitcoinconsensus::verify(c.spent[c.n_in].script_pubkey.as_bytes(), c.spent[c.n_in].value.to_sat(), &raw, None, c.n_in);
     }
-    println!("{:>10} {:>12} {:>12} {:>7}", "context", "opbag µs", "Core µs", "ratio");
+    println!("{:>10} {:>12} {:>12} {:>7}", "context", "shorproof µs", "Core µs", "ratio");
     for ctx in ctxs {
         let cases: Vec<Case> = (0..per_ctx)
             .map(|_| match ctx {
@@ -488,23 +488,23 @@ pub fn bench_parallel(n: usize, seed: u64) {
             _ => ecdsa_case(&mut r, ctx),
         };
         // Only the signed input is valid, so keep single-input transactions.
-        if c.tx.input.len() == 1 && opbag::verify_transaction(&c.tx, &c.spent, flags::MANDATORY).is_ok() {
+        if c.tx.input.len() == 1 && shorproof::verify_transaction(&c.tx, &c.spent, flags::MANDATORY).is_ok() {
             cases.push(c);
         }
     }
     let items: Vec<(&Transaction, &[TxOut])> = cases.iter().map(|c| (&c.tx, c.spent.as_slice())).collect();
     let t = std::time::Instant::now();
     for (tx, spent) in &items {
-        opbag::verify_transaction(tx, spent, flags::MANDATORY).unwrap();
+        shorproof::verify_transaction(tx, spent, flags::MANDATORY).unwrap();
     }
     let _warm = t.elapsed();
     let t = std::time::Instant::now();
     for (tx, spent) in &items {
-        opbag::verify_transaction(tx, spent, flags::MANDATORY).unwrap();
+        shorproof::verify_transaction(tx, spent, flags::MANDATORY).unwrap();
     }
     let seq = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
-    opbag::verify_transactions_parallel(&items, flags::MANDATORY).unwrap();
+    shorproof::verify_transactions_parallel(&items, flags::MANDATORY).unwrap();
     let par = t.elapsed().as_secs_f64();
     println!(
         "batch of {n} inputs: sequential {:.1} ms, parallel {:.1} ms on {} threads ({:.2}x)",
@@ -565,7 +565,7 @@ pub fn run(iters: u64, seed: u64) -> u64 {
             mismatches += 1;
             if mismatches <= 10 {
                 println!(
-                    "MISMATCH #{i} ctx={ctx:?} mutation={what} flags={fl:#x} core={core:?} opbag={ours:?}\n  tx={}\n  spk={}",
+                    "MISMATCH #{i} ctx={ctx:?} mutation={what} flags={fl:#x} core={core:?} shorproof={ours:?}\n  tx={}\n  spk={}",
                     hex(&raw),
                     hex(spk)
                 );
