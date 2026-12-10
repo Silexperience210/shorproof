@@ -39,4 +39,6 @@ pub mod tx;
 pub use error::ScriptError;
 pub use interpreter::{Checker, verify_script};
 pub use sighash::TxData;
+#[cfg(feature = "parallel")]
+pub use tx::verify_transactions_parallel;
 pub use tx::{VerifyError, check_transaction, verify_transaction};

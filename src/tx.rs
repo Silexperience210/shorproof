@@ -125,3 +125,62 @@ pub fn verify_transaction(
     }
     Ok(())
 }
+
+/// Verify a batch of transactions (e.g. all of a block's non-coinbase
+/// transactions), spreading every input across threads.
+///
+/// `items[i] = (tx, spent outputs of tx in input order)`. On failure, returns
+/// the lowest failing transaction index with its error, so the result does
+/// not depend on thread scheduling.
+#[cfg(feature = "parallel")]
+pub fn verify_transactions_parallel(
+    items: &[(&Transaction, &[TxOut])],
+    flags: Flags,
+) -> Result<(), (usize, VerifyError)> {
+    use rayon::prelude::*;
+
+    for (i, (tx, spent)) in items.iter().enumerate() {
+        if spent.len() != tx.input.len() {
+            return Err((
+                i,
+                VerifyError::SpentOutputsMismatch {
+                    inputs: tx.input.len(),
+                    spent: spent.len(),
+                },
+            ));
+        }
+    }
+    let txdata: Vec<TxData> = items
+        .par_iter()
+        .map(|(tx, spent)| TxData::new(tx, spent.to_vec()))
+        .collect();
+    let jobs: Vec<(usize, usize)> = items
+        .iter()
+        .enumerate()
+        .flat_map(|(t, (tx, _))| (0..tx.input.len()).map(move |n| (t, n)))
+        .collect();
+    let first_failure = jobs.par_iter().find_map_first(|&(t, n_in)| {
+        let (tx, spent) = items[t];
+        let checker = Checker {
+            tx,
+            n_in,
+            amount: spent[n_in].value.to_sat() as i64,
+            txdata: &txdata[t],
+        };
+        let input = &tx.input[n_in];
+        let witness: Vec<Vec<u8>> = input.witness.iter().map(|w| w.to_vec()).collect();
+        verify_script(
+            input.script_sig.as_bytes(),
+            spent[n_in].script_pubkey.as_bytes(),
+            &witness,
+            flags,
+            &checker,
+        )
+        .err()
+        .map(|error| (t, VerifyError::Script { input: n_in, error }))
+    });
+    match first_failure {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}

@@ -53,7 +53,14 @@ flag bits here so they can be enabled independently or together.
 | BIP-340 vectors run through `OP_CHECKSIGFROMSTACK` | 19 | bitcoin/bips |
 | BIP-360 construction (trees, roots, `bc1z` addresses, control blocks) | 13 trees | bitcoin/bips |
 | BIP-360 spends: valid inputs / sighashes / invalid spends (exact error) | 12 / 10 / 11 | bitcoin/bips |
+| Bitcoin Inquisition 29.x `script_tests` / `tx_valid` / `tx_invalid` (CTV **and** CSFS on) | 1 208 / 143 / 105 | Inquisition |
 | Crate tests (CSFS rules, sigops budget, CTV+CSFS, P2MR bag, config) | 11 | this repo |
+
+[Bitcoin Inquisition](https://github.com/bitcoin-inquisition/bitcoin) is the
+signet where CTV and CSFS already run. Its CTV and CSFS code is identical to
+the two Core PRs. 29 of its vectors exercise OP_CAT or INTERNALKEY, which are
+not part of the ctv-csfs.com request. They are reported as skipped, never
+silently passed.
 
 The harness re-implements Core's `transaction_tests.cpp` and
 `script_tests.cpp`, including the checks that the listed flags are maximal and
@@ -86,6 +93,47 @@ cd diff && cargo run --release -- 1500000 2
 Result so far: 7.2 million cases, **0 disagreements**. As a check, an injected
 off-by-one in `OP_WITHIN` is caught within 300k cases.
 (libbitcoinconsensus has no CTV/CSFS, so this checks the "forks off" baseline.)
+
+Random scripts never carry a *valid* signature, so a second mode signs each
+case with opbag's own sighash code and asks Core to verify it:
+
+```
+cd diff && cargo run --release -- signed 250000 11
+```
+
+It covers legacy, P2SH, P2WSH, tapscript and taproot key path, with every
+hash type (including non-standard legacy ones), `OP_CODESEPARATOR`,
+FindAndDelete, the `SIGHASH_SINGLE` bug, high-S, uncompressed keys, annexes
+and `CHECKSIGADD`. 35% of the cases are then mutated: byte flips, amounts,
+sequences, hash types, other inputs' scripts. Result: 590,000 cases, **0
+disagreements**, and Core accepted every unmutated ECDSA case. Injected
+sighash bugs are caught: the annex left out, SINGLE/NONE sequences not
+zeroed, the SINGLE "one" hash removed.
+
+## Inside a real node: Floresta
+
+`integrations/floresta/` holds a patch for
+[Floresta](https://github.com/vinteumorg/Floresta) (Rust, Utreexo) that adds
+an `opbag` feature as an alternative to `libbitcoinkernel` for script
+validation. With it, all 224 floresta-chain tests pass, including full
+validation of **mainnet blocks 866,342 (7,972 inputs) and 367,891 (20,817
+inputs)** with every script checked by opbag. See
+`integrations/floresta/README.md`.
+
+## Performance
+
+`cd diff && cargo run --release -- bench 4000`, on one core, in µs per input.
+The verification work is the same, but libbitcoinconsensus also
+deserializes the transaction on every call:
+
+| | opbag | Core (libbitcoinconsensus) |
+|---|---:|---:|
+| bare / P2SH / P2WSH (ECDSA) | 57 / 66 / 73 | 58 / 72 / 87 |
+| tapscript / key path (Schnorr) | 80 / 38 | 84 / 44 |
+
+With the `parallel` feature, `verify_transactions_parallel` spreads a batch's
+inputs across threads, for example a block's transactions, and reports the
+lowest failing transaction deterministically. It runs 1.75x faster on 2 cores.
 
 ## Using it
 
@@ -159,14 +207,11 @@ INVALID: input 0: TEMPLATE_MISMATCH
 
 ## What this is not (yet)
 
-This is a script/transaction validation engine, not a full node. It has no
-P2P, UTXO set or block-level checks (sigops cost, weight). To run it as an
-"alternate implementation", it has to be plugged into a Rust node's
-validation path. [Floresta](https://github.com/vinteumorg/Floresta), for
-example, currently delegates script checks to `libbitcoinkernel`, so it would
-need a feature-gated opbag backend. It also needs signet/regtest
-interoperability tests against Bitcoin Inquisition, which ships CTV and CSFS
-on signet.
+opbag on its own is a script/transaction validation engine. The node parts
+(P2P, UTXO set, block checks) come from the host node. The Floresta patch
+above provides them. Still to do: wire `forks` to a `florestad` option, and
+sync a node against Bitcoin Inquisition's signet. Neither can be done from
+this build environment, which has no P2P network access.
 
 ## License
 
@@ -182,6 +227,8 @@ plus CTV (BIP-119), CSFS (BIP-348) et les sorties P2MR (BIP-360, sans clé
 exposée, avec secp256k1 toujours utilisable dans les feuilles). Chacun
 s'active séparément dans la section `[forks]`, et tous sont désactivés par
 défaut. Il passe tous les vecteurs officiels de Core et des BIP. Il a aussi
-tourné sur 7,2 millions de cas aléatoires comparés à l'interpréteur de Core,
-sans aucune divergence. C'est expérimental : à utiliser uniquement sur regtest
-ou signet.
+tourné sur 7,2 millions de cas aléatoires et 590 000 cas signés comparés à
+l'interpréteur de Core, sans aucune divergence. Il est compatible avec les
+vecteurs de Bitcoin Inquisition (le signet où CTV et CSFS tournent). Un patch
+pour Floresta le branche dans un vrai nœud, qui valide deux blocs mainnet
+complets. C'est expérimental : à utiliser uniquement sur regtest ou signet.

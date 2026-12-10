@@ -59,6 +59,12 @@ impl Config {
         toml::from_str(s).map_err(|e| e.to_string())
     }
 
+    /// Only the flags of the soft forks added by this crate that are active at
+    /// `height`. For nodes that already compute the historical flags themselves.
+    pub fn fork_flags(&self, height: u32) -> Flags {
+        self.consensus_flags(height) & !flags::MANDATORY
+    }
+
     /// Consensus flags for a block at `height`: the buried rules (P2SH … Taproot)
     /// plus every configured fork whose activation height is reached.
     pub fn consensus_flags(&self, height: u32) -> Flags {

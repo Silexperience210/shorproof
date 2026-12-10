@@ -4,6 +4,7 @@
 //! * `core-ctv/`  — bitcoin/bitcoin PR #31989 (CTV, by James O'Beirne) @ 18d71b6
 //! * `core-csfs/` — bitcoin/bitcoin PR #32247 (CSFS) @ ae64dce
 //! * `bip119/`    — BIP-119 template-hash vectors (bitcoin/bips)
+//! * `inquisition/` — Bitcoin Inquisition 29.x @ 3db09a1 (CTV + CSFS live on signet)
 //!
 //! Each branch's files are run with that branch's flag universe, and the
 //! harness reproduces Core's `transaction_tests.cpp` / `script_tests.cpp`
@@ -45,10 +46,34 @@ const CSFS_UNIVERSE: Flags =
 struct Branch {
     universe: Flags,
     translate: fn(Flags) -> Flags,
+    /// Flag names this branch spells differently.
+    aliases: &'static [(&'static str, Flags)],
+    /// Soft forks the branch has but opbag deliberately does not implement
+    /// (vectors that name them are reported as skipped, never silently passed).
+    out_of_scope: &'static [&'static str],
+}
+
+impl Branch {
+    /// `Ok(None)` = the vector depends on an out-of-scope soft fork.
+    fn parse(&self, s: &str) -> Result<Option<Flags>, String> {
+        let mut f = 0;
+        for w in s.split(',').filter(|w| !w.is_empty() && *w != "NONE") {
+            if self.out_of_scope.contains(&w) {
+                return Ok(None);
+            }
+            f |= match self.aliases.iter().find(|(n, _)| *n == w) {
+                Some((_, flag)) => *flag,
+                None => flags::parse(w)?,
+            };
+        }
+        Ok(Some(f))
+    }
 }
 
 const CTV_BRANCH: Branch = Branch {
     universe: CTV_UNIVERSE,
+    aliases: &[],
+    out_of_scope: &[],
     translate: |f| {
         if f & flags::DISCOURAGE_OP_SUCCESS != 0 {
             f | flags::DISCOURAGE_CHECKSIGFROMSTACK
@@ -60,6 +85,8 @@ const CTV_BRANCH: Branch = Branch {
 
 const CSFS_BRANCH: Branch = Branch {
     universe: CSFS_UNIVERSE,
+    aliases: &[],
+    out_of_scope: &[],
     translate: |f| {
         if f & flags::DISCOURAGE_UPGRADABLE_NOPS != 0 {
             f | flags::DISCOURAGE_CHECKTEMPLATEVERIFY
@@ -128,6 +155,7 @@ fn hexd(s: &str) -> Vec<u8> {
 struct Report {
     name: String,
     run: usize,
+    skipped: usize,
     failures: Vec<String>,
 }
 
@@ -136,6 +164,7 @@ impl Report {
         Report {
             name: name.into(),
             run: 0,
+            skipped: 0,
             failures: vec![],
         }
     }
@@ -143,10 +172,15 @@ impl Report {
         self.failures.push(msg);
     }
     fn finish(self) {
+        let skipped = if self.skipped > 0 {
+            format!(", {} skipped (out-of-scope soft forks)", self.skipped)
+        } else {
+            String::new()
+        };
         eprintln!(
-            "[{}] {} vectors, {} failures",
+            "[{}] {} vectors, {} failures{skipped}",
             self.name,
-            self.run,
+            self.run - self.skipped,
             self.failures.len()
         );
         for f in self.failures.iter().take(25) {
@@ -160,6 +194,28 @@ impl Report {
         );
     }
 }
+
+/// Bitcoin Inquisition 29.x — the signet where CTV and CSFS are live. It knows
+/// both opcodes, plus OP_CAT, INTERNALKEY, ANYPREVOUT and TEMPLATEHASH, which
+/// are not part of the ctv-csfs.com request and are out of scope here.
+const INQUISITION_BRANCH: Branch = Branch {
+    universe: CTV_UNIVERSE | CSFS_UNIVERSE,
+    translate: |f| f,
+    aliases: &[(
+        "DISCOURAGE_UPGRADABLE_CHECK_TEMPLATE_VERIFY_HASH",
+        flags::DISCOURAGE_UPGRADABLE_CHECKTEMPLATEVERIFY,
+    )],
+    out_of_scope: &[
+        "OP_CAT",
+        "DISCOURAGE_OP_CAT",
+        "INTERNALKEY",
+        "DISCOURAGE_INTERNALKEY",
+        "ANYPREVOUT",
+        "DISCOURAGE_ANYPREVOUT",
+        "TEMPLATEHASH",
+        "DISCOURAGE_TEMPLATEHASH",
+    ],
+};
 
 // ---------------------------------------------------------------------------
 // script_tests.json
@@ -255,7 +311,10 @@ fn run_script_tests(path: &str, branch: Branch) {
         } else {
             parse_asm(spk_str).unwrap_or_else(|e| panic!("{label}: {e}"))
         };
-        let mut f = flags::parse(flags_str).unwrap();
+        let Some(mut f) = branch.parse(flags_str).unwrap() else {
+            rep.skipped += 1;
+            continue;
+        };
         let expected =
             ScriptError::from_name(err_str).unwrap_or_else(|| panic!("unknown error {err_str}"));
         if f & flags::CLEANSTACK != 0 {
@@ -404,7 +463,10 @@ fn run_tx_valid(path: &str, branch: Branch) {
             continue;
         }
         let txdata = TxData::new(&case.tx, case.spent.clone());
-        let verify_flags = flags::parse(test[2].as_str().unwrap()).unwrap();
+        let Some(verify_flags) = branch.parse(test[2].as_str().unwrap()).unwrap() else {
+            rep.skipped += 1;
+            continue;
+        };
         let all = universe & !verify_flags;
         if all != fill_flags(all) {
             rep.fail(format!("bad test flags: {}", case.label));
@@ -476,7 +538,10 @@ fn run_tx_invalid(path: &str, branch: Branch) {
             continue;
         }
         let txdata = TxData::new(&case.tx, case.spent.clone());
-        let verify_flags = flags::parse(flags_str).unwrap();
+        let Some(verify_flags) = branch.parse(flags_str).unwrap() else {
+            rep.skipped += 1;
+            continue;
+        };
         if verify_flags != fill_flags(verify_flags) {
             rep.fail(format!("bad test flags: {}", case.label));
             continue;
@@ -572,6 +637,21 @@ fn core_ctv_branch_tx_valid() {
 #[test]
 fn core_ctv_branch_tx_invalid() {
     run_tx_invalid("core-ctv/tx_invalid.json", CTV_BRANCH);
+}
+
+#[test]
+fn inquisition_script_tests() {
+    run_script_tests("inquisition/script_tests.json", INQUISITION_BRANCH);
+}
+
+#[test]
+fn inquisition_tx_valid() {
+    run_tx_valid("inquisition/tx_valid.json", INQUISITION_BRANCH);
+}
+
+#[test]
+fn inquisition_tx_invalid() {
+    run_tx_invalid("inquisition/tx_invalid.json", INQUISITION_BRANCH);
 }
 
 #[test]

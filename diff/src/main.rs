@@ -2,7 +2,8 @@
 //! and Bitcoin Core's own interpreter (libbitcoinconsensus, Core v26), with
 //! random consensus flags. Any disagreement is printed and counted.
 //!
-//! usage: cargo run --release -- [iterations] [seed]
+//! usage: cargo run --release -- [random] [iterations] [seed]
+//!        cargo run --release -- signed [iterations] [seed]   (valid signatures + mutations)
 
 use bitcoin::absolute::LockTime;
 use bitcoin::consensus::serialize;
@@ -16,9 +17,11 @@ use opbag::opcodes::*;
 use opbag::script::push_data;
 use opbag::{verify_script, TxData};
 
-struct Rng(u64);
+mod signed;
+
+pub(crate) struct Rng(pub(crate) u64);
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         // splitmix64
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
@@ -26,16 +29,16 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
-    fn below(&mut self, n: u64) -> u64 {
+    pub(crate) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
-    fn chance(&mut self, pct: u64) -> bool {
+    pub(crate) fn chance(&mut self, pct: u64) -> bool {
         self.below(100) < pct
     }
-    fn bytes(&mut self, n: usize) -> Vec<u8> {
+    pub(crate) fn bytes(&mut self, n: usize) -> Vec<u8> {
         (0..n).map(|_| self.next() as u8).collect()
     }
-    fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
         xs[self.below(xs.len() as u64) as usize]
     }
 }
@@ -148,7 +151,21 @@ fn rand_flags(r: &mut Rng) -> Flags {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("signed") {
+        let iters: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(100_000);
+        let seed: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+        std::process::exit((signed::run(iters, seed) > 0) as i32);
+    }
+    if args.get(1).map(String::as_str) == Some("bench") {
+        let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5_000);
+        signed::bench(n, 3);
+        signed::bench_parallel(n, 4);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("random") {
+        args.remove(1);
+    }
     let iters: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(200_000);
     let seed: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut r = Rng(seed);
@@ -241,6 +258,6 @@ fn main() {
     }
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }

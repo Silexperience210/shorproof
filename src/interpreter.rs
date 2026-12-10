@@ -1298,7 +1298,7 @@ fn verify_p2mr(
     // Control block: 1 + 32*m bytes, 0 <= m <= 128.
     if control.is_empty()
         || control.len() > 1 + TAPROOT_CONTROL_NODE_SIZE * TAPROOT_CONTROL_MAX_NODE_COUNT
-        || !(control.len() - 1).is_multiple_of(TAPROOT_CONTROL_NODE_SIZE)
+        || (control.len() - 1) % TAPROOT_CONTROL_NODE_SIZE != 0
     {
         return Err(ScriptError::TaprootWrongControlSize);
     }
@@ -1405,8 +1405,7 @@ fn verify_witness_program(
             let stack = &stack[..stack.len() - 2];
             if control.len() < TAPROOT_CONTROL_BASE_SIZE
                 || control.len() > TAPROOT_CONTROL_MAX_SIZE
-                || !(control.len() - TAPROOT_CONTROL_BASE_SIZE)
-                    .is_multiple_of(TAPROOT_CONTROL_NODE_SIZE)
+                || (control.len() - TAPROOT_CONTROL_BASE_SIZE) % TAPROOT_CONTROL_NODE_SIZE != 0
             {
                 return Err(ScriptError::TaprootWrongControlSize);
             }

@@ -7,15 +7,19 @@ license = "MIT"
 repository = "https://github.com/Silexperience210/opbag"
 keywords = ["bitcoin", "script", "ctv", "csfs", "covenants"]
 categories = ["cryptography::cryptocurrencies"]
-rust-version = "1.87"
+rust-version = "1.85"
 exclude = ["diff/"]
 
 [dependencies]
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }
+rayon = { version = "1", optional = true }
 secp256k1 = { version = "0.33", features = ["std", "global-context"] }
-serde = { version = "1.0.230", features = ["derive"] }
-toml = "1.2.3"
+serde = { version = "1.0.200", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]
 hex = "0.4.3"
 serde_json = { version = "1.0.157", features = ["unbounded_depth"] }
+
+[features]
+parallel = ["dep:rayon"]

@@ -305,7 +305,7 @@ pub fn parse_asm(s: &str) -> Result<Vec<u8>, String> {
             }
             push_int(&mut out, n);
         } else if let Some(hex) = w.strip_prefix("0x").filter(|h| !h.is_empty()) {
-            if !hex.len().is_multiple_of(2) || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+            if hex.len() % 2 != 0 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(format!("bad hex {w}"));
             }
             for i in (0..hex.len()).step_by(2) {

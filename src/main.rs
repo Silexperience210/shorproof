@@ -8,6 +8,8 @@
 //! opbag p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...
 //! ```
 
+#![allow(clippy::manual_is_multiple_of)]
+
 use std::process::ExitCode;
 
 use bitcoin::consensus::deserialize;
@@ -32,7 +34,7 @@ Without --config, every fork is OFF (today's Bitcoin rules)."
 }
 
 fn hexd(s: &str) -> Result<Vec<u8>, String> {
-    if !s.len().is_multiple_of(2) {
+    if s.len() % 2 != 0 {
         return Err(format!("odd-length hex: {s}"));
     }
     (0..s.len())
