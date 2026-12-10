@@ -460,7 +460,11 @@ fn leaf_versions_coexist_and_element_size_limits() {
         out.spend(&tx, 3, vec![vec![7; 521]], consensus()),
         err(ScriptError::PushSize)
     );
-    // So a stateless SHRINCS signature can only travel in a 0xc2 leaf.
+    // So SHRINCS signatures, even the smallest (549 bytes), only fit in a 0xc2 leaf.
+    assert_eq!(
+        out.spend(&tx, 1, vec![vec![7; 549]], consensus()),
+        err(ScriptError::PushSize)
+    );
     assert_eq!(
         out.spend(&tx, 1, vec![vec![7; 5778]], consensus()),
         err(ScriptError::PushSize)
