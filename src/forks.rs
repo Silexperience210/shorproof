@@ -6,11 +6,15 @@
 //! bip119 = true   # OP_CHECKTEMPLATEVERIFY
 //! bip348 = true   # OP_CHECKSIGFROMSTACK
 //! bip360 = true   # P2MR outputs
+//! checksigmux = true  # leaf 0xc2 in P2MR, scheme 0x02 = Schnorr
+//! shrincs = true      # scheme flag for SHRINCS post-quantum signatures (experimental)
 //!
 //! [activation]
 //! bip119 = 0      # height from which the rule is enforced
 //! bip348 = 0
 //! bip360 = 0
+//! checksigmux = 0
+//! shrincs = 0
 //! ```
 //!
 //! Both default to **off**: an unconfigured node behaves exactly like today's
@@ -32,6 +36,14 @@ pub struct Forks {
     /// BIP-360 Pay-to-Merkle-Root outputs.
     #[serde(default)]
     pub bip360: bool,
+    /// CHECKSIGMUX leaf version 0xc2 inside P2MR, with scheme flag 0x02
+    /// (BIP-340 Schnorr). Requires `bip360`.
+    #[serde(default)]
+    pub checksigmux: bool,
+    /// SHRINCS post-quantum signatures as a CHECKSIGMUX scheme.
+    /// Experimental flag byte and cost. Requires `checksigmux`.
+    #[serde(default)]
+    pub shrincs: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -43,6 +55,10 @@ pub struct Activation {
     pub bip348: u32,
     #[serde(default)]
     pub bip360: u32,
+    #[serde(default)]
+    pub checksigmux: u32,
+    #[serde(default)]
+    pub shrincs: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -56,7 +72,22 @@ pub struct Config {
 
 impl Config {
     pub fn from_toml(s: &str) -> Result<Self, String> {
-        toml::from_str(s).map_err(|e| e.to_string())
+        let c: Config = toml::from_str(s).map_err(|e| e.to_string())?;
+        c.check()?;
+        Ok(c)
+    }
+
+    /// Dependencies between switches: a scheme needs its leaf version, the
+    /// leaf version needs its output type.
+    pub fn check(&self) -> Result<(), String> {
+        let (f, a) = (&self.forks, &self.activation);
+        if f.checksigmux && (!f.bip360 || a.checksigmux < a.bip360) {
+            return Err("checksigmux requires bip360, activated no later".into());
+        }
+        if f.shrincs && (!f.checksigmux || a.shrincs < a.checksigmux) {
+            return Err("shrincs requires checksigmux, activated no later".into());
+        }
+        Ok(())
     }
 
     /// Only the flags of the soft forks added by this crate that are active at
@@ -77,6 +108,12 @@ impl Config {
         }
         if self.forks.bip360 && height >= self.activation.bip360 {
             f |= flags::P2MR;
+        }
+        if self.forks.checksigmux && height >= self.activation.checksigmux {
+            f |= flags::CHECKSIGMUX | flags::MUX_SCHNORR;
+        }
+        if self.forks.shrincs && height >= self.activation.shrincs {
+            f |= flags::MUX_SHRINCS;
         }
         f
     }
@@ -119,6 +156,27 @@ mod tests {
         assert_eq!(c.consensus_flags(99) & flags::CHECKTEMPLATEVERIFY, 0);
         assert_ne!(c.consensus_flags(100) & flags::CHECKTEMPLATEVERIFY, 0);
         assert_ne!(c.consensus_flags(0) & flags::CHECKSIGFROMSTACK, 0);
+    }
+
+    #[test]
+    fn quantum_switches_and_dependencies() {
+        let c = Config::from_toml(
+            "[forks]\nbip360 = true\nchecksigmux = true\nshrincs = true\n\
+             [activation]\nbip360 = 10\nchecksigmux = 20\nshrincs = 30\n",
+        )
+        .unwrap();
+        assert_eq!(c.consensus_flags(15) & flags::CHECKSIGMUX, 0);
+        assert_ne!(c.consensus_flags(20) & flags::MUX_SCHNORR, 0);
+        assert_eq!(c.consensus_flags(29) & flags::MUX_SHRINCS, 0);
+        assert_ne!(c.consensus_flags(30) & flags::MUX_SHRINCS, 0);
+        assert!(Config::from_toml("[forks]\nchecksigmux = true\n").is_err());
+        assert!(Config::from_toml("[forks]\nbip360 = true\nshrincs = true\n").is_err());
+        assert!(
+            Config::from_toml(
+                "[forks]\nbip360 = true\nchecksigmux = true\n[activation]\nbip360 = 5\n"
+            )
+            .is_err()
+        );
     }
 
     #[test]

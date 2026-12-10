@@ -1,18 +1,20 @@
-//! # shorproof — the opcodes, in the bag
+//! # shorproof — Bitcoin script, out of Shor's reach
 //!
 //! A Rust Bitcoin script engine that ports Bitcoin Core's interpreter and adds
-//! the two soft forks requested by the ctv-csfs.com letter, each behind its own
-//! switch:
+//! the post-quantum proposals, each behind its own switch:
 //!
+//! * **BIP-360** P2MR outputs (script trees, no key path) — [`flags::P2MR`]
+//! * **CHECKSIGMUX** leaf version 0xc2 in P2MR (scheme flag byte on each key,
+//!   0x02 = Schnorr) — [`flags::CHECKSIGMUX`], [`flags::MUX_SCHNORR`]
+//! * **SHRINCS** hash-based signatures as a 0xc2 scheme — [`shrincs`],
+//!   [`flags::MUX_SHRINCS`] (*experimental* flag byte and cost)
 //! * **BIP-119** `OP_CHECKTEMPLATEVERIFY` — [`flags::CHECKTEMPLATEVERIFY`]
 //! * **BIP-348** `OP_CHECKSIGFROMSTACK` — [`flags::CHECKSIGFROMSTACK`]
-//! * **BIP-360** P2MR outputs (tapscript trees, no key path, secp256k1 leaves
-//!   allowed) — [`flags::P2MR`]
 //!
 //! Nodes pick them up through a `[forks]` config ([`forks::Config`]), the same
-//! way libbitcoin's `bs` toggles soft forks. With both off, the engine is meant
-//! to be indistinguishable from Bitcoin Core; the test suite runs Core's own
-//! script/transaction vectors to check exactly that.
+//! way libbitcoin's `bs` toggles soft forks. With everything off, the engine
+//! is meant to be indistinguishable from Bitcoin Core; the test suite runs
+//! Core's own script/transaction vectors to check exactly that.
 //!
 //! **Status: experimental.** Consensus code that has not had years of review
 //! must not guard real money. Use regtest/signet.
@@ -33,6 +35,7 @@ pub mod interpreter;
 pub mod opcodes;
 pub mod p2mr;
 pub mod script;
+pub mod shrincs;
 pub mod sighash;
 pub mod tx;
 

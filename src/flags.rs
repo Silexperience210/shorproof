@@ -45,6 +45,18 @@ pub const DISCOURAGE_CHECKSIGFROMSTACK: Flags = 1 << 25;
 /// anyone-can-spend, and today's policy already refuses them through
 /// DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM.
 pub const P2MR: Flags = 1 << 26;
+/// CHECKSIGMUX (pqc-workgroup draft, leaf version 0xc2) inside P2MR: public
+/// keys carry a scheme flag byte, signatures a mandatory hash_type byte,
+/// stack elements may reach 6000 bytes, sigops are charged per scheme.
+/// Before activation 0xc2 is an unknown leaf version (anyone-can-spend,
+/// refused by DISCOURAGE_UPGRADABLE_TAPROOT_VERSION).
+pub const CHECKSIGMUX: Flags = 1 << 27;
+/// CHECKSIGMUX scheme flag 0x02 = BIP-340 Schnorr is defined.
+pub const MUX_SCHNORR: Flags = 1 << 28;
+/// CHECKSIGMUX scheme flag [`crate::interpreter::MUX_FLAG_SHRINCS`] = SHRINCS
+/// (post-quantum, hash-based) is defined. **Experimental**: no BIP assigns
+/// this flag yet.
+pub const MUX_SHRINCS: Flags = 1 << 29;
 
 /// Name ↔ flag table (names as used in Core's JSON vectors).
 pub const NAMES: &[(&str, Flags)] = &[
@@ -90,6 +102,9 @@ pub const NAMES: &[(&str, Flags)] = &[
     ("CHECKSIGFROMSTACK", CHECKSIGFROMSTACK),
     ("DISCOURAGE_CHECKSIGFROMSTACK", DISCOURAGE_CHECKSIGFROMSTACK),
     ("P2MR", P2MR),
+    ("CHECKSIGMUX", CHECKSIGMUX),
+    ("MUX_SCHNORR", MUX_SCHNORR),
+    ("MUX_SHRINCS", MUX_SHRINCS),
 ];
 
 /// Parse a comma-separated flag list (`"P2SH,WITNESS"`, `"NONE"` or `""`).

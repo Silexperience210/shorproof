@@ -1,139 +1,148 @@
-# shorproof — the opcodes, in the bag
+# shorproof — Bitcoin script, out of Shor's reach
 
-> *"Happy to run an alternate implementation that just puts the opcodes in the bag."*
-> — James O'Beirne, 10 Dec 2026
+`shorproof` is a Bitcoin script engine in Rust, built for **protecting Bitcoin
+against quantum computers**. It ports Bitcoin Core's interpreter and adds,
+each behind a `[forks]` switch, the pieces of the current post-quantum
+proposals:
 
-`shorproof` is a Bitcoin script engine in Rust. It ports Bitcoin Core's
-interpreter and adds the two soft forks requested by the
-[ctv-csfs.com](https://ctv-csfs.com) letter:
+| Switch | What | Spec |
+|---|---|---|
+| `bip360` | **P2MR** outputs: witness v2, script tree, **no key path**, so no public key sits in the UTXO set waiting for Shor's algorithm | [BIP-360](https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki) |
+| `checksigmux` | **Leaf version 0xc2** in P2MR: each public key starts with a *scheme flag byte*; flag `0x02` = BIP-340 Schnorr | pqc-workgroup drafts "CHECKSIG Multiplexer" and "Multi-Scheme Flag 0x02" |
+| `shrincs` | **SHRINCS** post-quantum signatures (hash-based, SHA-256 only) as a 0xc2 scheme | [SHRINCS draft BIP](https://github.com/SHRINCS/shrincs-bip) — flag byte and cost are **experimental** (see below) |
+| `bip119` | `OP_CHECKTEMPLATEVERIFY` | [BIP-119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki) |
+| `bip348` | `OP_CHECKSIGFROMSTACK` (tapscript 0xc0) | [BIP-348](https://github.com/bitcoin/bips/blob/master/bip-0348.md) |
 
-| BIP | Opcode | Where | Switch |
-|-----|--------|-------|--------|
-| [119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki) | `OP_CHECKTEMPLATEVERIFY` (was `OP_NOP4`, `0xb3`) | all script versions | `[forks] bip119` |
-| [348](https://github.com/bitcoin/bips/blob/master/bip-0348.md) | `OP_CHECKSIGFROMSTACK` (was `OP_SUCCESS204`, `0xcc`) | tapscript only | `[forks] bip348` |
-| [360](https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki) | P2MR outputs: witness v2, tapscript tree, **no key path** | new output type | `[forks] bip360` |
+It started from James O'Beirne's *"Happy to run an alternate implementation
+that just puts the opcodes in the bag"* (10 Dec 2026). The idea is the same:
+every proposal is a switch with its own activation height, like libbitcoin's
+[`[forks]` section](https://libbitcoin.org/configuration/forks.html). **Everything
+is off by default**: with no config, the engine behaves exactly like today's
+Bitcoin Core.
 
-P2MR keeps nothing quantum-attackable in the UTXO set, and its leaves are
-ordinary tapscript. A leaf can still be `<secp256k1 key> OP_CHECKSIG`, which
-is the "keep secp256k1 available" position, and CTV and CSFS work inside P2MR
-leaves too. One output can hold a secp256k1 path, a CTV path and a
-CTV+CSFS path (see `tests/p2mr.rs`).
+> ⚠️ **Experimental.** New consensus code, no independent review, and the
+> post-quantum BIPs are still drafts. A node that enforces rules miners don't
+> enforce can be split off the network. Use regtest or signet. Do not secure
+> real funds with it.
 
-Each fork is a separate switch with its own activation height, like
-libbitcoin's [`[forks]` section](https://libbitcoin.org/configuration/forks.html).
-**Both are off by default**: with no config, the engine is meant to behave
-exactly like today's Bitcoin Core.
+## What a quantum-safe output looks like
 
-> ⚠️ **Experimental.** This is new consensus code that has had no
-> independent review. A node that enforces rules miners don't enforce can be
-> split off the network. Use regtest or signet. Do not secure real funds with it.
+One P2MR output, several leaves, nothing exposed until spend:
 
-## What it matches
+```
+leaf 0xc2:  <0x53‖SHRINCS key> OP_CHECKSIG                                   post-quantum only
+leaf 0xc2:  <0x02‖Schnorr key> OP_CHECKSIGVERIFY <0x53‖SHRINCS key> OP_CHECKSIG   hybrid: both required
+leaf 0xc2:  <0x02‖Schnorr> OP_CHECKSIG <0x53‖SHRINCS> OP_CHECKSIGADD 1 OP_NUMEQUAL   either one
+leaf 0xc2:  <template> OP_CTV OP_DROP <0x53‖SHRINCS key> OP_CHECKSIG           covenant + PQ key
+leaf 0xc0:  <x-only key> OP_CHECKSIG                                         today's tapscript
+```
 
-The semantics follow the reference implementations named in the letter:
+The **hybrid** leaf is the conservative choice: if secp256k1 breaks, the
+SHRINCS half still holds; if SHRINCS had a flaw, the Schnorr half still holds.
+All five shapes are spent end to end in `tests/checksigmux.rs`.
 
-* CTV: bitcoin/bitcoin PR [#31989](https://github.com/bitcoin/bitcoin/pull/31989) (James O'Beirne) @ `18d71b6`
-* CSFS: bitcoin/bitcoin PR [#32247](https://github.com/bitcoin/bitcoin/pull/32247) @ `ae64dce`
+SHRINCS is stateful for small signatures, with a stateless fallback:
 
-Unlike those two PRs, which both use flag bit 21, the two forks have separate
-flag bits here so they can be enabled independently or together.
+| Signature | Size (+1 hash_type byte) | Verify (1 core, SHA-NI) | Sigops cost |
+|---|---:|---:|---:|
+| BIP-340 Schnorr | 64 | 28.5 µs | 50 |
+| SHRINCS stateful, leaf at depth *d* | 548 + 16(*d*−1) | 17–22 µs | 150 + *d* |
+| SHRINCS stateless (state lost or exhausted) | 5 777 | ~110 µs | 1 500 |
 
-## Testing
+(`cargo run --release --example shrincs_bench`.) Stateless signatures exceed
+the 520-byte element limit. That is why leaf 0xc2 raises it to 6 000.
+
+## How it is checked
 
 `cargo test --release` runs:
 
 | Suite | Vectors | Source |
 |---|---:|---|
-| `script_tests.json` (CTV branch) | 1 210 | Core PR #31989 |
-| `script_tests.json` (CSFS branch) | 1 211 | Core PR #32247 |
-| `tx_valid.json` / `tx_invalid.json` (CTV branch) | 139 / 104 | Core PR #31989 |
-| `tx_valid.json` / `tx_invalid.json` (CSFS branch) | 124 / 94 | Core PR #32247 |
-| `sighash.json` (legacy sighash) | 500 | Core |
-| BIP-119 `ctvhash.json` (template hashes) | 400 | bitcoin/bips |
-| BIP-340 vectors run through `OP_CHECKSIGFROMSTACK` | 19 | bitcoin/bips |
+| **SHRINCS `keygen.csv` / `signatures_valid.csv`**, rebuilt byte for byte and matched against the official SHA-256 fingerprints | 6 keys / 6 signatures | SHRINCS repo @ `4a01ad5` |
+| **CHECKSIGMUX + SHRINCS end-to-end spends** (stateful, stateless, hybrid, 1-of-2, CTV, activation, policy, 6000-byte limit, sigops budget) | 8 tests | this repo |
 | BIP-360 construction (trees, roots, `bc1z` addresses, control blocks) | 13 trees | bitcoin/bips |
 | BIP-360 spends: valid inputs / sighashes / invalid spends (exact error) | 12 / 10 / 11 | bitcoin/bips |
-| Bitcoin Inquisition 29.x `script_tests` / `tx_valid` / `tx_invalid` (CTV **and** CSFS on) | 1 208 / 143 / 105 | Inquisition |
-| Crate tests (CSFS rules, sigops budget, CTV+CSFS, P2MR bag, config) | 11 | this repo |
+| `script_tests.json` (CTV branch / CSFS branch) | 1 210 / 1 211 | Core PRs #31989 / #32247 |
+| `tx_valid.json` / `tx_invalid.json` (CTV / CSFS branches) | 139+124 / 104+94 | Core PRs |
+| `sighash.json` (legacy sighash) | 500 | Core |
+| BIP-119 `ctvhash.json` | 400 | bitcoin/bips |
+| BIP-340 vectors through `OP_CHECKSIGFROMSTACK` | 19 | bitcoin/bips |
+| Bitcoin Inquisition 29.x `script_tests` / `tx_valid` / `tx_invalid` | 1 208 / 143 / 105 | Inquisition |
 
-[Bitcoin Inquisition](https://github.com/bitcoin-inquisition/bitcoin) is the
-signet where CTV and CSFS already run. Its CTV and CSFS code is identical to
-the two Core PRs. 29 of its vectors exercise OP_CAT or INTERNALKEY, which are
-not part of the ctv-csfs.com request. They are reported as skipped, never
-silently passed.
+**SHRINCS without running the reference.** The SHRINCS repository publishes
+only the SHA-256 fingerprints of its vector files. shorproof's Rust SHRINCS,
+written from the specification, regenerates both files (same inputs, same CSV
+format) and gets **exactly the published fingerprints**. That means its key
+generation, both signing paths and its encoding are bit-for-bit identical to
+the reference, and its own verifier accepts all of them.
 
-The harness re-implements Core's `transaction_tests.cpp` and
-`script_tests.cpp`, including the checks that the listed flags are maximal and
-minimal and the random flag combinations. Exact script error codes are
-compared, not just pass or fail.
+**Mutation testing.** Bugs are injected on purpose to prove the tests would
+notice. All of them were caught:
 
-Core's unit vectors barely exercise CSFS signature validity, because the
-reference PR tests it in Python functional tests. A CSFS that accepted *any*
-signature, or skipped the sigops budget, would still pass all of Core's JSON
-vectors. The crate tests close that gap. Eight bugs were injected on purpose
-(CSFS accepting any signature, no sigops budget, hashing the message, CSFS
-allowed in segwit v0, CTV ignoring scriptSigs or the input index, and two
-activation bugs). The test suite catches all eight. Five more were injected
-into P2MR: no control-byte low-bit check, an annex allowed with two elements,
-depth 129, the annex left out of the sighash, and unknown leaf versions
-failing. All five are caught.
+* 8 in CHECKSIGMUX:
+  * the wrong `key_version`
+  * SIGHASH_DEFAULT accepted
+  * the 520-byte limit kept
+  * reserved flags failing
+  * bad signatures ignored
+  * a stateless cost of 50
+  * budget checked after the signature result
+  * 0xc2 enforced before activation
+* 5 in P2MR
+* 8 in CTV/CSFS
+* 3 in sighash
 
-### Differential fuzzing against Bitcoin Core
+**Differential fuzzing against Bitcoin Core.** `diff/` runs every case through
+shorproof and through Core's own C++ interpreter (`libbitcoinconsensus` v26):
 
-`diff/` is a separate crate that generates random scripts in four contexts:
-bare, P2SH, P2WSH and tapscript. It also randomises consensus flags, version,
-locktime and sequence. Each case runs through shorproof and through **Bitcoin
-Core's own interpreter** (`libbitcoinconsensus` v26, built from Core's C++
-sources), and any disagreement is reported:
+* random scripts in bare, P2SH, P2WSH and tapscript: 7.2 million cases
+* correctly signed cases with mutations: 590,000 cases
 
-```
-cd diff && cargo run --release -- 1500000 2
-```
+There were **0 disagreements**. Core has no P2MR or CTV, so this checks the
+"forks off" baseline that everything else builds on.
 
-Result so far: 7.2 million cases, **0 disagreements**. As a check, an injected
-off-by-one in `OP_WITHIN` is caught within 300k cases.
-(libbitcoinconsensus has no CTV/CSFS, so this checks the "forks off" baseline.)
+**Inside a real node.** `integrations/floresta/` patches
+[Floresta](https://github.com/vinteumorg/Floresta) (Rust, Utreexo) to use
+shorproof for script validation. All 224 floresta-chain tests pass, including
+full validation of **mainnet blocks 866,342 (7,972 inputs) and 367,891
+(20,817 inputs)**.
 
-Random scripts never carry a *valid* signature, so a second mode signs each
-case with shorproof's own sighash code and asks Core to verify it:
+## Design choices and open questions
 
-```
-cd diff && cargo run --release -- signed 250000 11
-```
+The post-quantum drafts leave gaps. These are shorproof's choices, so that
+reviewers can disagree with something precise:
 
-It covers legacy, P2SH, P2WSH, tapscript and taproot key path, with every
-hash type (including non-standard legacy ones), `OP_CODESEPARATOR`,
-FindAndDelete, the `SIGHASH_SINGLE` bug, high-S, uncompressed keys, annexes
-and `CHECKSIGADD`. 35% of the cases are then mutated: byte flips, amounts,
-sequences, hash types, other inputs' scripts. Result: 590,000 cases, **0
-disagreements**, and Core accepted every unmutated ECDSA case. Injected
-sighash bugs are caught: the annex left out, SINGLE/NONE sequences not
-zeroed, the SINGLE "one" hash removed.
+1. **SHRINCS flag byte: `0x53`** (`'S'`). No BIP assigns one yet. It is a
+   placeholder (`interpreter::MUX_FLAG_SHRINCS`) and will follow the BIP.
+2. **SHRINCS sigops cost: 150 + depth (stateful), 1 500 (stateless).** The
+   cost is a pure function of the signature's first byte, as CHECKSIGMUX
+   requires. It is sized from the worst-case number of SHA-256 compressions,
+   at about 2 per unit (a Schnorr check is 50), so it holds on CPUs without
+   SHA extensions. Every SHRINCS signature is larger than its own cost, so it
+   always brings enough budget to pay for itself.
+3. **The two 0xc2 drafts disagree on 64-byte Schnorr signatures.** The parent
+   says `signature = data ‖ hash_type` and the hash_type byte is mandatory. The
+   0x02 draft also accepts 64 bytes. shorproof follows the parent: in 0xc2,
+   every signature ends with a hash_type byte, never 0x00.
+4. **SHRINCS context string: empty.** The message is the BIP-341/342
+   signature hash. It is already domain-separated by the `TapSighash` tag,
+   the leaf hash, and `key_version` = scheme flag.
+5. **`OP_CHECKSIGFROMSTACK` in 0xc2: still `OP_SUCCESS204`.** BIP-348 only
+   defines it for 0xc0, and the 0xc2 draft leaves that open. A post-quantum
+   CSFS (SHRINCS over an arbitrary message) is a natural next proposal.
+6. **0xc2 only inside P2MR.** P2TR's key path exposes a key to Shor anyway.
+7. **Policy:** a reserved flag byte is refused for relay even with an empty
+   signature, like unknown key types in 0xc0. Before activation, 0xc2 leaves
+   are refused by `DISCOURAGE_UPGRADABLE_TAPROOT_VERSION`.
+8. **Why not a bigger elliptic curve?** Curves such as secp384k1 or
+   secp512k1 ("Finney") raise classical security, but Shor's algorithm breaks
+   every discrete logarithm, whatever the size. Only hash-based (or other
+   post-quantum) signatures help. That is why SHRINCS is used here.
 
-## Inside a real node: Floresta
-
-`integrations/floresta/` holds a patch for
-[Floresta](https://github.com/vinteumorg/Floresta) (Rust, Utreexo) that adds
-an `shorproof` feature as an alternative to `libbitcoinkernel` for script
-validation. With it, all 224 floresta-chain tests pass, including full
-validation of **mainnet blocks 866,342 (7,972 inputs) and 367,891 (20,817
-inputs)** with every script checked by shorproof. See
-`integrations/floresta/README.md`.
-
-## Performance
-
-`cd diff && cargo run --release -- bench 4000`, on one core, in µs per input.
-The verification work is the same, but libbitcoinconsensus also
-deserializes the transaction on every call:
-
-| | shorproof | Core (libbitcoinconsensus) |
-|---|---:|---:|
-| bare / P2SH / P2WSH (ECDSA) | 57 / 66 / 73 | 58 / 72 / 87 |
-| tapscript / key path (Schnorr) | 80 / 38 | 84 / 44 |
-
-With the `parallel` feature, `verify_transactions_parallel` spreads a batch's
-inputs across threads, for example a block's transactions, and reports the
-lowest failing transaction deterministically. It runs 1.75x faster on 2 cores.
+Other rules, unchanged from the earlier work: the CTV template hash is a
+single SHA256, computed once per transaction. CSFS charges 50 budget units per
+signature. Before activation, the new opcodes are discouraged by dedicated
+policy flags. P2MR follows BIP-360's "Script Validation" text step by step.
 
 ## Using it
 
@@ -144,91 +153,65 @@ use shorproof::{forks::Config, verify_transaction};
 
 let cfg = Config::from_toml(r#"
     [forks]
-    bip119 = true
-    bip348 = true
     bip360 = true
-    [activation]
-    bip119 = 0
-    bip348 = 0
-    bip360 = 0
-"#)?;
+    checksigmux = true
+    shrincs = true
+"#)?;                                   // checksigmux needs bip360, shrincs needs checksigmux
 verify_transaction(&tx, &spent_outputs, cfg.consensus_flags(height))?; // block validity
 verify_transaction(&tx, &spent_outputs, cfg.policy_flags(height))?;    // mempool policy
 ```
 
+SHRINCS on its own: `shorproof::shrincs::{keygen, sign, verify}`. Signing is
+there to build test transactions. It is not constant time, and a real signer
+must persist its state counter before every stateful signature.
+
 ### CLI
 
 ```
+$ shorproof shrincs-keygen --depth 8            # EXPERIMENTAL post-quantum key + ready c2 leaf
+$ shorproof p2mr --hrp bcrt c2:<leaf-hex> <c0-leaf-hex>…   # P2MR address + control blocks
+$ shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.example.toml] [--height N] [--policy]
+$ shorproof flags --config forks.example.toml
 $ shorproof ctv-hash <tx-hex> [input-index]
-$ shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.toml] [--height N] [--policy]
-$ shorproof flags --config forks.toml
-$ shorproof p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...   # P2MR address + control blocks
 ```
 
-Example with a bare-CTV vector from Core PR #31989:
+## Not done yet
 
-```
-$ shorproof verify --tx 0200…0000 --spent 2010618b…27cab3:16600 --policy
-INVALID: input 0: DISCOURAGE_UPGRADABLE_NOPS        # today's policy: NOP4 not relayed
-$ shorproof verify --tx 0200…0000 --spent 2010618b…27cab3:16600 --policy --config forks.example.toml
-OK (1 input(s), policy)
-$ shorproof verify --tx <same tx, one output changed> … --config forks.example.toml
-INVALID: input 0: TEMPLATE_MISMATCH
-```
-
-## Design notes
-
-* **Template hash.** A single SHA256, as in BIP-119, not a double SHA256. The
-  scriptSigs hash is omitted when every scriptSig is empty. The
-  variable-length parts are computed once per transaction (`TxData`), which
-  BIP-119 requires to avoid quadratic hashing.
-* **CSFS.** The message is not hashed (BIP-340 accepts any length). A 32-byte
-  key is checked with BIP-340. An empty signature is a soft `false`. A bad
-  signature makes the script fail. An unknown key type succeeds, but is
-  non-standard. Every non-empty signature consumes 50 units of the BIP-342
-  validation budget.
-* **Policy before activation.** `OP_NOP4` is discouraged by
-  `DISCOURAGE_CHECKTEMPLATEVERIFY` and `0xcc` by `DISCOURAGE_CHECKSIGFROMSTACK`,
-  as in the two PRs. `flags::from_core_policy` translates a flag set written
-  for today's Core, where the generic `DISCOURAGE_UPGRADABLE_NOPS` and
-  `DISCOURAGE_OP_SUCCESS` flags cover these opcodes.
-* After activation, CTV arguments that are not 32 bytes stay NOP-like for
-  future template types, and policy keeps them non-standard.
-* **P2MR** follows BIP-360's "Script Validation" text literally: at least
-  two witness elements, an annex only with three or more, control block
-  `1 + 32m` with `m ≤ 128`, and the control byte's low bit set to 1. The
-  leaf runs under BIP-342 rules with the BIP-342 sighash. Core has no P2MR
-  error codes, so the two new failures are named `P2MR_WITNESS_TOO_SHORT`
-  and `P2MR_INVALID_CONTROL_BYTE`. Before activation, witness v2 stays
-  anyone-can-spend, and today's policy refuses to relay it.
-* **Not included:** the SHRINCS / P-521 leaf versions from the Delving
-  "cryptography upgrade" design. There are no BIP drafts or vectors for them
-  yet. P2MR is the base layer they would plug into.
-
-## What this is not (yet)
-
-shorproof on its own is a script/transaction validation engine. The node parts
-(P2P, UTXO set, block checks) come from the host node. The Floresta patch
-above provides them. Still to do: wire `forks` to a `florestad` option, and
-sync a node against Bitcoin Inquisition's signet. Neither can be done from
-this build environment, which has no P2P network access.
+* **Signet.** Run a node with these rules on a dedicated signet, then sync
+  Floresta against it. That needs P2P access, which this build environment
+  does not have.
+* **P-521**, the second signature in the Delving "cryptography upgrade"
+  design. It needs its own 0xc2 flag and a BIP.
+* **Shared test vectors** for CHECKSIGMUX. The drafts have none yet. The
+  end-to-end tests here are written so they could become some.
 
 ## License
 
 MIT. The interpreter is a port of Bitcoin Core (MIT, © The Bitcoin Core
-developers). Test vectors are from Bitcoin Core and bitcoin/bips.
+developers). Test vectors are from Bitcoin Core, bitcoin/bips, Bitcoin
+Inquisition and the SHRINCS repository.
 
 ---
 
 ### En bref (FR)
 
-Moteur de script Bitcoin en Rust : c'est l'interpréteur de Bitcoin Core porté,
-plus CTV (BIP-119), CSFS (BIP-348) et les sorties P2MR (BIP-360, sans clé
-exposée, avec secp256k1 toujours utilisable dans les feuilles). Chacun
-s'active séparément dans la section `[forks]`, et tous sont désactivés par
-défaut. Il passe tous les vecteurs officiels de Core et des BIP. Il a aussi
-tourné sur 7,2 millions de cas aléatoires et 590 000 cas signés comparés à
-l'interpréteur de Core, sans aucune divergence. Il est compatible avec les
-vecteurs de Bitcoin Inquisition (le signet où CTV et CSFS tournent). Un patch
-pour Floresta le branche dans un vrai nœud, qui valide deux blocs mainnet
-complets. C'est expérimental : à utiliser uniquement sur regtest ou signet.
+**Shorproof protège Bitcoin contre l'ordinateur quantique**, en Rust :
+
+* **sorties P2MR** (BIP-360), où aucune clé publique n'est exposée
+* **feuilles 0xc2** (CHECKSIGMUX), où chaque clé annonce son schéma de
+  signature
+* **signatures SHRINCS** post-quantiques, à base de hachage, utilisables seules
+  ou **en hybride avec Schnorr**
+
+CTV et CSFS sont aussi présents. Chaque règle s'active séparément dans
+`[forks]`, et tout est désactivé par défaut.
+
+**Fiabilité.** Le SHRINCS de Shorproof reproduit **à l'octet près** les
+fichiers de test officiels. Il passe tous les vecteurs de Core, des BIP et
+d'Inquisition. Comparé à l'interpréteur de Core sur des millions de cas, il
+n'a montré aucune divergence. Enfin, il valide des blocs mainnet complets
+dans Floresta.
+
+**Limites.** L'octet de schéma de SHRINCS (0x53) et son coût sont des choix
+expérimentaux, en attendant un BIP. À utiliser uniquement sur regtest ou
+signet.

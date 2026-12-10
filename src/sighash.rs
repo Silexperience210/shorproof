@@ -288,6 +288,20 @@ pub fn taproot_sighash(
     spend: &TaprootSpend,
     txdata: &TxData,
 ) -> Option<[u8; 32]> {
+    taproot_sighash_with_key_version(tx, in_pos, hash_type, spend, 0x00, txdata)
+}
+
+/// Same as [`taproot_sighash`] with an explicit BIP-342 `key_version`. Leaf
+/// version 0xc0 always uses 0x00; CHECKSIGMUX (leaf 0xc2) sets it to the
+/// public key's scheme flag byte. Ignored on the key path.
+pub fn taproot_sighash_with_key_version(
+    tx: &Transaction,
+    in_pos: usize,
+    hash_type: u8,
+    spend: &TaprootSpend,
+    key_version: u8,
+    txdata: &TxData,
+) -> Option<[u8; 32]> {
     if !(hash_type <= 0x03 || (0x81..=0x83).contains(&hash_type)) {
         return None;
     }
@@ -334,7 +348,7 @@ pub fn taproot_sighash(
     }
     if let Some((leaf_hash, codesep_pos)) = &spend.script_path {
         s.extend_from_slice(leaf_hash);
-        s.push(0u8); // key_version
+        s.push(key_version);
         s.extend_from_slice(&codesep_pos.to_le_bytes());
     }
     Some(tagged_hash("TapSighash", &s))

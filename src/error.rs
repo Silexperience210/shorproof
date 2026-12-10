@@ -61,6 +61,10 @@ pub enum ScriptError {
     P2mrWitnessTooShort,
     /// BIP-360: the low bit of the control byte must be 1.
     P2mrInvalidControlByte,
+    /// CHECKSIGMUX (leaf 0xc2): the trailing hash_type byte is 0x00 or not a BIP-341 value.
+    MuxSigHashtype,
+    /// CHECKSIGMUX: a signature for a defined scheme flag did not verify.
+    MuxSig,
 }
 
 impl ScriptError {
@@ -124,6 +128,8 @@ impl ScriptError {
             TemplateMismatch => "TEMPLATE_MISMATCH",
             P2mrWitnessTooShort => "P2MR_WITNESS_TOO_SHORT",
             P2mrInvalidControlByte => "P2MR_INVALID_CONTROL_BYTE",
+            MuxSigHashtype => "MUX_SIG_HASHTYPE",
+            MuxSig => "MUX_SIG",
         }
     }
 
@@ -191,6 +197,8 @@ const ALL: &[ScriptError] = {
         TemplateMismatch,
         P2mrWitnessTooShort,
         P2mrInvalidControlByte,
+        MuxSigHashtype,
+        MuxSig,
     ]
 };
 

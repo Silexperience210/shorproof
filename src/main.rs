@@ -5,7 +5,8 @@
 //! shorproof verify --tx <tx-hex> --spent <scriptpubkey-hex>:<sats> [--spent ...]
 //!              [--config forks.toml] [--height N] [--policy]
 //! shorproof flags [--config forks.toml] [--height N]
-//! shorproof p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...
+//! shorproof p2mr [--hrp bc|tb|bcrt] [c2:]<leaf-script-hex>...
+//! shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>]
 //! ```
 
 #![allow(clippy::manual_is_multiple_of)]
@@ -20,13 +21,15 @@ use shorproof::forks::Config;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "shorproof — Bitcoin script engine with BIP-119 (CTV) and BIP-348 (CSFS) as [forks] switches
+        "shorproof — Bitcoin script engine with quantum protection (P2MR, CHECKSIGMUX, SHRINCS),
+CTV and CSFS, every soft fork behind a [forks] switch
 
 USAGE:
   shorproof ctv-hash <tx-hex> [input-index]
   shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--spent ...] [--config FILE] [--height N] [--policy]
   shorproof flags [--config FILE] [--height N]
-  shorproof p2mr [--hrp bc|tb|bcrt] <leaf-script-hex>...   (BIP-360 output from tapscript leaves)
+  shorproof p2mr [--hrp bc|tb|bcrt] [c2:]<leaf-script-hex>...   (BIP-360 output; c2: = CHECKSIGMUX leaf)
+  shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>]  (EXPERIMENTAL post-quantum key)
 
 Without --config, every fork is OFF (today's Bitcoin rules)."
     );
@@ -148,19 +151,93 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                         Some("bcrt") => bitcoin::address::KnownHrp::Regtest,
                         other => return Err(format!("unknown --hrp {other:?}")),
                     };
+                } else if let Some(h) = a.strip_prefix("c2:") {
+                    leaves.push(shorproof::p2mr::Tree::leaf_with_version(
+                        shorproof::interpreter::TAPROOT_LEAF_CHECKSIGMUX,
+                        hexd(h)?,
+                    ));
                 } else {
-                    leaves.push(shorproof::p2mr::Tree::leaf(hexd(a)?));
+                    leaves.push(shorproof::p2mr::Tree::leaf(hexd(
+                        a.strip_prefix("c0:").unwrap_or(a),
+                    )?));
                 }
             }
             let tree =
                 shorproof::p2mr::Tree::balanced(leaves).ok_or("give at least one leaf script")?;
             let root = tree.hash();
             println!("merkle root:  {}", hexe(&root));
-            println!("scriptPubKey: {}", hexe(&shorproof::p2mr::script_pubkey(&root)));
+            println!(
+                "scriptPubKey: {}",
+                hexe(&shorproof::p2mr::script_pubkey(&root))
+            );
             println!("address:      {}", shorproof::p2mr::address(&root, hrp));
-            for ((_, script), cb) in tree.leaves().iter().zip(tree.control_blocks()?) {
-                println!("leaf {}\n  control block {}", hexe(script), hexe(&cb));
+            for ((version, script), cb) in tree.leaves().iter().zip(tree.control_blocks()?) {
+                println!(
+                    "leaf {version:#04x} {}\n  control block {}",
+                    hexe(script),
+                    hexe(&cb)
+                );
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "shrincs-keygen" => {
+            use shorproof::shrincs;
+            let (mut depth, mut balanced, mut seed) = (None, false, None);
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--depth" => depth = it.next().and_then(|d| d.parse::<u8>().ok()),
+                    "--balanced" => balanced = true,
+                    "--seed" => seed = Some(hexd(it.next().ok_or("--seed needs a value")?)?),
+                    other => return Err(format!("unknown argument {other}")),
+                }
+            }
+            let depth =
+                depth.ok_or("--depth N is required (1..=255, or 1..=64 with --balanced)")?;
+            let seed: [u8; 48] = match seed {
+                Some(s) => s
+                    .try_into()
+                    .map_err(|_| "--seed must be 48 bytes (96 hex characters)")?,
+                None => {
+                    use std::io::Read;
+                    let mut b = [0u8; 48];
+                    std::fs::File::open("/dev/urandom")
+                        .and_then(|mut f| f.read_exact(&mut b))
+                        .map_err(|e| format!("no system randomness ({e}); pass --seed"))?;
+                    b
+                }
+            };
+            let shape = if balanced {
+                shrincs::FXMSS_SHAPE_BALANCED
+            } else {
+                shrincs::FXMSS_SHAPE_UNBALANCED
+            };
+            let (sk, pk) =
+                shrincs::keygen(&seed, [shape, depth]).map_err(|e| format!("keygen: {e:?}"))?;
+            let mut mux_key = vec![shorproof::interpreter::MUX_FLAG_SHRINCS];
+            mux_key.extend_from_slice(&pk);
+            let mut leaf = Vec::new();
+            shorproof::script::push_data(&mut leaf, &mux_key);
+            leaf.push(shorproof::opcodes::OP_CHECKSIG);
+            let leaves = if balanced {
+                1u128 << depth
+            } else {
+                depth as u128 + 1
+            };
+            println!("secret key:     {}", hexe(&sk));
+            println!("public key:     {}", hexe(&pk));
+            println!(
+                "mux public key: {}  (flag 0x53 = SHRINCS, EXPERIMENTAL)",
+                hexe(&mux_key)
+            );
+            println!("c2 leaf:        c2:{}", hexe(&leaf));
+            println!(
+                "stateful signatures: {leaves} (state counter 0..{}), then stateless",
+                leaves - 1
+            );
+            eprintln!(
+                "WARNING: experimental, not audited. Never reuse a state counter. Regtest/signet only."
+            );
             Ok(ExitCode::SUCCESS)
         }
         "flags" => {

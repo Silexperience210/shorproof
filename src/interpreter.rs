@@ -6,7 +6,15 @@
 //! * BIP-348 `OP_CHECKSIGFROMSTACK` (OP_SUCCESS204, tapscript only), behind
 //!   [`flags::CHECKSIGFROMSTACK`]
 //!
-//! With both flags off, behaviour is that of today's Bitcoin Core.
+//! and the quantum-protection stack:
+//!
+//! * BIP-360 P2MR outputs (witness v2, no key path), behind [`flags::P2MR`]
+//! * CHECKSIGMUX leaf version 0xc2 inside P2MR, behind [`flags::CHECKSIGMUX`]:
+//!   scheme 0x02 = BIP-340 Schnorr ([`flags::MUX_SCHNORR`]) and an
+//!   **experimental** SHRINCS scheme ([`flags::MUX_SHRINCS`], flag
+//!   [`MUX_FLAG_SHRINCS`])
+//!
+//! With all flags off, behaviour is that of today's Bitcoin Core.
 
 use bitcoin::Transaction;
 use bitcoin::hashes::{Hash, hash160, ripemd160, sha1, sha256, sha256d};
@@ -27,6 +35,25 @@ pub const VALIDATION_WEIGHT_OFFSET: i64 = 50;
 pub const ANNEX_TAG: u8 = 0x50;
 pub const TAPROOT_LEAF_MASK: u8 = 0xfe;
 pub const TAPROOT_LEAF_TAPSCRIPT: u8 = 0xc0;
+/// CHECKSIGMUX leaf version (pqc-workgroup draft "CHECKSIG Multiplexer").
+pub const TAPROOT_LEAF_CHECKSIGMUX: u8 = 0xc2;
+/// Stack element limit in leaf 0xc2 (520 in every other script version).
+pub const MAX_CHECKSIGMUX_ELEMENT_SIZE: usize = 6000;
+/// CHECKSIGMUX scheme flag for BIP-340 Schnorr (draft "Multi-Scheme Flag 0x02").
+pub const MUX_FLAG_SCHNORR: u8 = 0x02;
+/// CHECKSIGMUX scheme flag used here for SHRINCS.
+///
+/// **EXPERIMENTAL.** No BIP assigns a flag to SHRINCS yet. 0x53 (`'S'`) is a
+/// placeholder chosen by this implementation and will follow the BIP once
+/// one exists. Never use it with real funds.
+pub const MUX_FLAG_SHRINCS: u8 = 0x53;
+/// Sigops cost of a Schnorr check under CHECKSIGMUX (same as leaf 0xc0).
+pub const MUX_COST_SCHNORR: i64 = 50;
+/// **Experimental** sigops cost of a stateless SHRINCS signature.
+pub const MUX_COST_SHRINCS_STATELESS: i64 = 1500;
+/// **Experimental** base sigops cost of a stateful SHRINCS signature; one unit
+/// is added per authentication-path level.
+pub const MUX_COST_SHRINCS_STATEFUL: i64 = 150;
 pub const TAPROOT_CONTROL_BASE_SIZE: usize = 33;
 pub const TAPROOT_CONTROL_NODE_SIZE: usize = 32;
 pub const TAPROOT_CONTROL_MAX_NODE_COUNT: usize = 128;
@@ -44,6 +71,24 @@ pub enum SigVersion {
     WitnessV0,
     Taproot,
     Tapscript,
+    /// Leaf version 0xc2 (CHECKSIGMUX): BIP-342 rules with multiplexed sigops.
+    Checksigmux,
+}
+
+impl SigVersion {
+    /// BIP-342 execution rules (no script size or opcode limit, MINIMALIF,
+    /// CHECKSIGADD, no CHECKMULTISIG, sigops budget).
+    fn is_tapscript_like(self) -> bool {
+        matches!(self, SigVersion::Tapscript | SigVersion::Checksigmux)
+    }
+
+    fn max_element_size(self) -> usize {
+        if self == SigVersion::Checksigmux {
+            MAX_CHECKSIGMUX_ELEMENT_SIZE
+        } else {
+            MAX_SCRIPT_ELEMENT_SIZE
+        }
+    }
 }
 
 /// Core's `ScriptExecutionData`.
@@ -214,6 +259,36 @@ impl Checker<'_> {
 }
 
 /// BIP-340 verification over an arbitrary-length message (Core's `XOnlyPubKey::VerifySchnorr`).
+impl Checker<'_> {
+    /// Signature message for a CHECKSIGMUX sigop: BIP-341 `SigMsg(hash_type, 1)`
+    /// with the BIP-342 extension, `key_version` = the key's scheme flag.
+    /// `None` when it cannot be computed (SIGHASH_SINGLE without output).
+    pub fn mux_sighash(
+        &self,
+        hash_type: u8,
+        key_version: u8,
+        execdata: &ExecData,
+    ) -> Option<[u8; 32]> {
+        let spend = TaprootSpend {
+            annex_hash: execdata.annex_hash,
+            script_path: Some((
+                execdata
+                    .tapleaf_hash
+                    .expect("tapleaf hash set before leaf execution"),
+                execdata.codeseparator_pos,
+            )),
+        };
+        sighash::taproot_sighash_with_key_version(
+            self.tx,
+            self.n_in,
+            hash_type,
+            &spend,
+            key_version,
+            self.txdata,
+        )
+    }
+}
+
 pub fn verify_schnorr(sig: &[u8], pubkey: &[u8], msg: &[u8]) -> bool {
     let (Ok(sig), Ok(pk)) = (<[u8; 64]>::try_from(sig), <[u8; 32]>::try_from(pubkey)) else {
         return false;
@@ -447,6 +522,91 @@ fn eval_checksig_tapscript(
     Ok(success)
 }
 
+/// Experimental sigops cost of a SHRINCS check: a pure function of the
+/// signature (its indicator byte), as CHECKSIGMUX requires, sized from the
+/// worst-case SHA-256 compression count so that it holds on CPUs without
+/// SHA extensions (≈2 compressions per unit; a Schnorr check is 50 units).
+/// Every SHRINCS signature is larger than its own cost, so it always brings
+/// enough witness budget to pay for itself.
+pub fn shrincs_sigops_cost(sig_data: &[u8]) -> i64 {
+    match sig_data.first() {
+        Some(&crate::shrincs::FXMSS_HEIGHT) => MUX_COST_SHRINCS_STATELESS,
+        Some(&leaf_height) => {
+            MUX_COST_SHRINCS_STATEFUL + (crate::shrincs::FXMSS_HEIGHT - leaf_height) as i64
+        }
+        None => MUX_COST_SHRINCS_STATEFUL,
+    }
+}
+
+/// CHECKSIGMUX `OP_CHECKSIG` / `OP_CHECKSIGADD` core (leaf 0xc2). Returns
+/// whether the signature counts (pushed as true / added to the counter).
+///
+/// Order follows the draft: empty key fails; empty signature is a soft false;
+/// reserved scheme flags succeed without cost; the hash_type byte is
+/// mandatory; the scheme's cost is debited *after* verification but before
+/// the result is used, so an exhausted budget wins over a bad signature.
+///
+/// Where the parent draft (signature = `signature_data || hash_type`) and the
+/// flag-0x02 draft (64 *or* 65 bytes) disagree, the parent wins: a Schnorr
+/// signature is always 65 bytes here.
+fn eval_checksig_mux(
+    sig: &[u8],
+    pubkey: &[u8],
+    execdata: &mut ExecData,
+    flags: Flags,
+    checker: &Checker,
+) -> Result<bool, ScriptError> {
+    let Some((&flag, pubkey_data)) = pubkey.split_first() else {
+        return Err(ScriptError::PubkeyType);
+    };
+    let defined = match flag {
+        MUX_FLAG_SCHNORR => flags & flags::MUX_SCHNORR != 0,
+        MUX_FLAG_SHRINCS => flags & flags::MUX_SHRINCS != 0,
+        _ => false,
+    };
+    // Policy: wallets must only use defined flags (like unknown key types in 0xc0).
+    if !defined && flags & flags::DISCOURAGE_UPGRADABLE_PUBKEYTYPE != 0 {
+        return Err(ScriptError::DiscourageUpgradablePubkeyType);
+    }
+    let Some((&hash_type, sig_data)) = sig.split_last() else {
+        return Ok(false);
+    };
+    if !defined {
+        return Ok(true);
+    }
+    if hash_type == sighash::SIGHASH_DEFAULT
+        || !(hash_type <= 0x03 || (0x81..=0x83).contains(&hash_type))
+    {
+        return Err(ScriptError::MuxSigHashtype);
+    }
+    let msg = checker.mux_sighash(hash_type, flag, execdata);
+    let (ok, cost) = match flag {
+        MUX_FLAG_SCHNORR => (
+            pubkey_data.len() == 32
+                && sig_data.len() == 64
+                && msg.is_some_and(|m| verify_schnorr(sig_data, pubkey_data, &m)),
+            MUX_COST_SCHNORR,
+        ),
+        MUX_FLAG_SHRINCS => (
+            msg.is_some_and(|m| crate::shrincs::verify(&m, sig_data, b"", pubkey_data)),
+            shrincs_sigops_cost(sig_data),
+        ),
+        _ => unreachable!("only defined flags reach verification"),
+    };
+    let w = execdata
+        .validation_weight_left
+        .as_mut()
+        .expect("validation weight initialised for leaf 0xc2");
+    *w -= cost;
+    if *w < 0 {
+        return Err(ScriptError::TapscriptValidationWeight);
+    }
+    if !ok {
+        return Err(ScriptError::MuxSig);
+    }
+    Ok(true)
+}
+
 /// BIP-348 `OP_CHECKSIGFROMSTACK` semantics (port of Core PR #32247's
 /// `EvalChecksigFromStack`). Same ordering rules as tapscript CHECKSIG:
 /// upgradable key types first, empty sig = soft false, bad sig = hard fail.
@@ -559,7 +719,7 @@ pub fn eval_script(
             return Err(ScriptError::BadOpcode);
         };
         let opcode = ins.opcode;
-        if ins.data.len() > MAX_SCRIPT_ELEMENT_SIZE {
+        if ins.data.len() > sigversion.max_element_size() {
             return Err(ScriptError::PushSize);
         }
         if pre_tapscript && opcode > OP_16 {
@@ -658,7 +818,7 @@ pub fn eval_script(
                             return Err(ScriptError::UnbalancedConditional);
                         }
                         let vch = top(stack, 1);
-                        if sigversion == SigVersion::Tapscript
+                        if sigversion.is_tapscript_like()
                             && (vch.len() > 1 || (vch.len() == 1 && vch[0] != 1))
                         {
                             return Err(ScriptError::TapscriptMinimalIf);
@@ -934,6 +1094,9 @@ pub fn eval_script(
                         SigVersion::Tapscript => {
                             eval_checksig_tapscript(&sig, &pubkey, execdata, flags, checker)?
                         }
+                        SigVersion::Checksigmux => {
+                            eval_checksig_mux(&sig, &pubkey, execdata, flags, checker)?
+                        }
                         _ => eval_checksig_pre_tapscript(
                             &sig,
                             &pubkey,
@@ -963,13 +1126,17 @@ pub fn eval_script(
                     let sig = top(stack, 3).clone();
                     let n = num(top(stack, 2), require_minimal)?.0;
                     let pubkey = top(stack, 1).clone();
-                    let success = eval_checksig_tapscript(&sig, &pubkey, execdata, flags, checker)?;
+                    let success = if sigversion == SigVersion::Checksigmux {
+                        eval_checksig_mux(&sig, &pubkey, execdata, flags, checker)?
+                    } else {
+                        eval_checksig_tapscript(&sig, &pubkey, execdata, flags, checker)?
+                    };
                     stack.truncate(stack.len() - 3);
                     stack.push(ScriptNum(n + success as i64).to_vch());
                 }
 
                 OP_CHECKMULTISIG | OP_CHECKMULTISIGVERIFY => {
-                    if sigversion == SigVersion::Tapscript {
+                    if sigversion.is_tapscript_like() {
                         return Err(ScriptError::TapscriptCheckMultisig);
                     }
                     let mut i: usize = 1;
@@ -1074,7 +1241,9 @@ pub fn eval_script(
                     // Tapscript only. (Reaching this in tapscript implies the
                     // CHECKSIGFROMSTACK flag is set: otherwise the OP_SUCCESS
                     // pre-scan already decided the spend.)
-                    if pre_tapscript {
+                    // Leaf 0xc2 never gets here: there 0xcc stays OP_SUCCESS204
+                    // (BIP-348 only defines it for leaf 0xc0).
+                    if pre_tapscript || sigversion == SigVersion::Checksigmux {
                         return Err(ScriptError::BadOpcode);
                     }
                     // <sig> <msg> <pubkey>
@@ -1132,7 +1301,7 @@ fn execute_witness_script(
 ) -> Res {
     let mut stack: Stack = stack_in.to_vec();
 
-    if sigversion == SigVersion::Tapscript {
+    if sigversion.is_tapscript_like() {
         // OP_SUCCESSx processing overrides everything, including stack element size limits.
         let mut pc = 0usize;
         while pc < exec_script.len() {
@@ -1140,7 +1309,7 @@ fn execute_witness_script(
                 return Err(ScriptError::BadOpcode);
             };
             if is_op_success(ins.opcode) {
-                if ins.opcode == OP_CHECKSIGFROMSTACK {
+                if ins.opcode == OP_CHECKSIGFROMSTACK && sigversion == SigVersion::Tapscript {
                     if flags & flags::DISCOURAGE_CHECKSIGFROMSTACK != 0 {
                         return Err(ScriptError::DiscourageOpSuccess);
                     } else if flags & flags::CHECKSIGFROMSTACK == 0 {
@@ -1160,7 +1329,10 @@ fn execute_witness_script(
         }
     }
 
-    if stack.iter().any(|e| e.len() > MAX_SCRIPT_ELEMENT_SIZE) {
+    if stack
+        .iter()
+        .any(|e| e.len() > sigversion.max_element_size())
+    {
         return Err(ScriptError::PushSize);
     }
 
@@ -1312,17 +1484,18 @@ fn verify_p2mr(
         return Err(ScriptError::WitnessProgramMismatch);
     }
     execdata.tapleaf_hash = Some(leaf_hash);
-    if leaf_version == TAPROOT_LEAF_TAPSCRIPT {
+    let sigversion = match leaf_version {
+        TAPROOT_LEAF_TAPSCRIPT => Some(SigVersion::Tapscript),
+        TAPROOT_LEAF_CHECKSIGMUX if flags & flags::CHECKSIGMUX != 0 => {
+            Some(SigVersion::Checksigmux)
+        }
+        _ => None,
+    };
+    if let Some(sigversion) = sigversion {
+        // Both leaf versions start from the BIP-342 budget: 50 + witness size.
         execdata.validation_weight_left =
             Some(witness_stack_serialized_size(witness) as i64 + VALIDATION_WEIGHT_OFFSET);
-        return execute_witness_script(
-            stack,
-            script,
-            flags,
-            SigVersion::Tapscript,
-            checker,
-            execdata,
-        );
+        return execute_witness_script(stack, script, flags, sigversion, checker, execdata);
     }
     if flags & flags::DISCOURAGE_UPGRADABLE_TAPROOT_VERSION != 0 {
         return Err(ScriptError::DiscourageUpgradableTaprootVersion);

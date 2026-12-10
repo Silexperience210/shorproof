@@ -2,10 +2,10 @@
 name = "shorproof"
 version = "0.1.0"
 edition = "2024"
-description = "Bitcoin script engine (port of Bitcoin Core) with BIP-119 CTV and BIP-348 CSFS as [forks] switches"
+description = "Quantum-protection Bitcoin script engine (port of Bitcoin Core): P2MR, CHECKSIGMUX and SHRINCS post-quantum signatures, plus CTV and CSFS, as [forks] switches"
 license = "MIT"
 repository = "https://github.com/Silexperience210/shorproof"
-keywords = ["bitcoin", "script", "ctv", "csfs", "covenants"]
+keywords = ["bitcoin", "post-quantum", "shrincs", "p2mr", "script"]
 categories = ["cryptography::cryptocurrencies"]
 rust-version = "1.85"
 exclude = ["diff/"]
@@ -23,3 +23,10 @@ serde_json = { version = "1.0.157", features = ["unbounded_depth"] }
 
 [features]
 parallel = ["dep:rayon"]
+
+# Hash-heavy SHRINCS tests: optimize dependencies even in debug builds.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test]
+opt-level = 2

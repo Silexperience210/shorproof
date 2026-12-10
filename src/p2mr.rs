@@ -2,7 +2,8 @@
 //!
 //! A P2MR output is `OP_2 <32-byte Merkle root>`, a script tree with **no key
 //! path**: nothing quantum-attackable sits in the UTXO set. Leaves are ordinary
-//! tapscripts, so a leaf can still be `<secp256k1 key> OP_CHECKSIG`.
+//! tapscripts, so a leaf can still be `<secp256k1 key> OP_CHECKSIG`; leaves
+//! with version 0xc2 (CHECKSIGMUX) can also hold SHRINCS post-quantum keys.
 //! Validation lives in the interpreter, behind [`crate::flags::P2MR`].
 
 use bitcoin::address::{Address, KnownHrp};
@@ -25,6 +26,12 @@ impl Tree {
             version: TAPROOT_LEAF_TAPSCRIPT,
             script,
         }
+    }
+
+    /// A leaf with an explicit leaf version, e.g.
+    /// [`crate::interpreter::TAPROOT_LEAF_CHECKSIGMUX`] for post-quantum keys.
+    pub fn leaf_with_version(version: u8, script: Vec<u8>) -> Self {
+        Tree::Leaf { version, script }
     }
 
     pub fn branch(a: Tree, b: Tree) -> Self {

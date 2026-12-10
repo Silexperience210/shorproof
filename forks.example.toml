@@ -5,12 +5,16 @@
 # the network. Use regtest or signet.
 
 [forks]
-bip119 = true   # OP_CHECKTEMPLATEVERIFY
-bip348 = true   # OP_CHECKSIGFROMSTACK
-bip360 = true   # P2MR outputs (no key path; secp256k1 tapscript leaves allowed)
+bip119 = true       # OP_CHECKTEMPLATEVERIFY
+bip348 = true       # OP_CHECKSIGFROMSTACK
+bip360 = true       # P2MR outputs (no key path: nothing exposed to Shor)
+checksigmux = true  # leaf 0xc2 in P2MR: flagged public keys, 0x02 = Schnorr
+shrincs = true      # SHRINCS post-quantum signatures (EXPERIMENTAL flag byte 0x53)
 
 [activation]
 # Block height from which each rule is enforced.
 bip119 = 0
 bip348 = 0
 bip360 = 0
+checksigmux = 0
+shrincs = 0
