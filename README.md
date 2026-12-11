@@ -1,7 +1,10 @@
 # shorproof — Bitcoin script, out of Shor's reach
 
 `shorproof` is a Bitcoin script engine in Rust, built for **protecting Bitcoin
-against quantum computers**. It ports Bitcoin Core's interpreter and adds,
+against quantum computers** — that is, protecting the outputs you receive
+through the new rules, not the coins that already exist: read
+[docs/threat-model.md](docs/threat-model.md) first, it says what this does and
+does not do. It ports Bitcoin Core's interpreter and adds,
 each behind a `[forks]` switch, the pieces of the current post-quantum
 proposals:
 
