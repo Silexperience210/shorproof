@@ -87,7 +87,7 @@ step "Done"
 cat <<'EOF'
 Next steps (see INSTALL.md):
   shorproof --help
-  shorproof shrincs-keygen --depth 8 --state my.state > my-key.txt   # EXPERIMENTAL, test networks only
+  shorproof shrincs-keygen --depth 8 --key-out my.key --state my.state   # EXPERIMENTAL, test networks only
   shorproof flags --config forks.example.toml
 Remember: experimental consensus code. Regtest/signet only, never real funds.
 EOF
