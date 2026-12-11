@@ -86,6 +86,18 @@ Other commands:
   * a mutation check: inject a bug and confirm a test catches it;
   * README documentation.
 
+## Releases
+
+Only the owner creates releases and tags: from the GitHub Releases page, or
+with `gh release create vX.Y.Z --target main --notes-file docs/release-notes/vX.Y.Z.md`.
+`.github/workflows/release.yml` then tests, builds and attaches binaries for
+Linux x86-64, Linux ARM64 and macOS ARM64. Before a release:
+
+* all the commands above pass;
+* the CI is green on `main`;
+* `docs/release-notes/vX.Y.Z.md` is written;
+* the version in `Cargo.toml` is bumped (semver; 0.x until reviewed).
+
 ## Workflow
 
 Small commits, each with passing checks and a message that says why.

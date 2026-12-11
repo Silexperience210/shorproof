@@ -1,0 +1,47 @@
+# Attaches prebuilt binaries to a GitHub release when the owner publishes it.
+# (The release and its tag are created by a human, from the Releases page or
+# with `gh release create`; this workflow only builds and uploads.)
+name: Release binaries
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --release --locked --features parallel
+      - name: Build
+        run: cargo build --release --locked
+      - name: Package
+        shell: bash
+        run: |
+          name="shorproof-${{ github.event.release.tag_name }}-${{ matrix.target }}"
+          mkdir "$name"
+          cp target/release/shorproof README.md INSTALL.md LICENSE forks.example.toml "$name/"
+          tar czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - name: Upload to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" shorproof-*.tar.gz shorproof-*.tar.gz.sha256 --clobber

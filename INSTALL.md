@@ -16,11 +16,26 @@
 
 Optional:
 
-* Python 3 to re-check transactions from SHRINCSnet (§6).
-* Nightly Rust and `cargo-fuzz` for fuzzing (§8). The install script sets
+* Python 3 to re-check transactions from SHRINCSnet (§7).
+* Nightly Rust and `cargo-fuzz` for fuzzing (§9). The install script sets
   them up with `--with-fuzz`.
 
-## 2. One-command install
+## 2. Prebuilt binaries (fastest)
+
+Each [release](https://github.com/Silexperience210/shorproof/releases)
+carries archives for Linux x86-64, Linux ARM64 (Raspberry Pi 4/5, 64-bit OS)
+and macOS on Apple silicon. Each archive holds the `shorproof` binary and the
+docs.
+
+```sh
+tar xzf shorproof-v0.1.0-<target>.tar.gz
+shasum -a 256 -c shorproof-v0.1.0-<target>.tar.gz.sha256   # must print OK
+./shorproof-v0.1.0-<target>/shorproof --help
+```
+
+Building from source (below) also runs the test suite on your machine.
+
+## 3. One-command install
 
 ```sh
 git clone https://github.com/Silexperience210/shorproof
@@ -41,7 +56,7 @@ Options:
 The script never touches anything outside the repository, except for
 `~/.cargo/bin/shorproof` and, with `--install-rust`, the rustup install.
 
-## 3. Manual install (what the script does)
+## 4. Manual install (what the script does)
 
 ```sh
 cargo build --release --locked
@@ -52,7 +67,7 @@ shorproof --help
 
 Uninstall: `cargo uninstall shorproof`.
 
-## 4. Check that it works
+## 5. Check that it works
 
 ```sh
 shorproof flags --config forks.example.toml
@@ -63,7 +78,7 @@ The second command must print a `public key:` line and a ready-made `c2`
 leaf. With this fixed seed the output is always the same (for tests only,
 **never use a fixed seed for a real key**).
 
-## 5. Use it
+## 6. Use it
 
 ### Choose your rules
 
@@ -118,7 +133,7 @@ let cfg = shorproof::forks::Config::from_toml(&std::fs::read_to_string("my-forks
 shorproof::verify_transaction(&tx, &spent_outputs, cfg.consensus_flags(height))?;
 ```
 
-## 6. Re-check real SHRINCSnet transactions yourself
+## 7. Re-check real SHRINCSnet transactions yourself
 
 ```sh
 python3 scripts/fetch_shrincsnet_sample.py sample.json      # ~6000 txs from the public explorer
@@ -128,7 +143,7 @@ cargo run --release --example verify_blocks -- sample.json shrincsnet
 Expected output: every transaction accepted ("0 rejected"), and every
 tampered copy rejected ("N/N").
 
-## 7. Inside the Floresta node
+## 8. Inside the Floresta node
 
 See [`integrations/floresta/README.md`](integrations/floresta/README.md). In
 short:
@@ -143,7 +158,7 @@ cargo test -p floresta-chain --no-default-features --features shorproof,flat-cha
 
 All 224 tests should pass. `csfs_pq` is not supported there yet.
 
-## 8. Fuzzing (optional)
+## 9. Fuzzing (optional)
 
 ```sh
 ./scripts/install.sh --no-test --no-install --with-fuzz
@@ -156,7 +171,7 @@ Targets: `shrincs_verify`, `shrincs_mutate`, `checksigmux_softfork`,
 `p521_mutate`, `shrincsnet_dialect`. A crash leaves a file in
 `fuzz/artifacts/`. Please report it.
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
