@@ -262,8 +262,15 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;"
 
 let token = new URLSearchParams(location.search).get("t");
 try {
-  if (token) { sessionStorage.setItem("shorproof_token", token); history.replaceState(null, "", location.pathname); }
-  else token = sessionStorage.getItem("shorproof_token");
+  if (token) {
+    // Remember it for this tab AND for next time: Android drops background
+    // tabs, and sessionStorage alone then loses the token (403 after a reload).
+    sessionStorage.setItem("shorproof_token", token);
+    localStorage.setItem("shorproof_token", token);
+    history.replaceState(null, "", location.pathname);
+  } else {
+    token = sessionStorage.getItem("shorproof_token") || localStorage.getItem("shorproof_token");
+  }
 } catch (_) {}
 
 let info = { keys: [], presets: [] };
