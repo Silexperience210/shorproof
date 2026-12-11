@@ -11,10 +11,8 @@ instead of `libbitcoinkernel`. It is the first step from "script engine" to
 git clone https://github.com/vinteumorg/Floresta && cd Floresta
 git checkout 29f8ea2
 git am /path/to/0001-floresta-chain-add-shorproof-script-validation-backend.patch
-# The shorproof GitHub repository uses SHA-256 object IDs, which Cargo cannot
-# fetch yet (libgit2 says "unknown remote object format 'sha256'"). Clone it with
-# git, then point the dependency at the checkout in crates/floresta-chain/Cargo.toml:
-#   git clone https://github.com/Silexperience210/shorproof /path/to/shorproof
+# The patch depends on shorproof from GitHub; Cargo fetches it by itself.
+# To work on a local checkout instead, in crates/floresta-chain/Cargo.toml:
 #   shorproof = { path = "/path/to/shorproof", optional = true }
 cargo test -p floresta-chain --no-default-features \
     --features shorproof,flat-chainstore,test-utils --release
