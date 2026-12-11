@@ -24,7 +24,10 @@ impl Drop for Server {
 }
 
 fn start() -> Server {
-    let dir = std::env::temp_dir().join(format!("shorproof-ui-test-{}", std::process::id()));
+    // One directory per server: tests in this file run in parallel.
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("shorproof-ui-test-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut child = Command::new(env!("CARGO_BIN_EXE_shorproof"))
         .args(["ui", "--listen", "127.0.0.1:0", "--data-dir"])
@@ -241,4 +244,21 @@ fn ui_end_to_end() {
         json!({"toml": "[forks]\nbip360 = true\nshrincsnet = true\nchecksigmux = true\n"}),
     );
     assert_eq!(st, 422, "{e}");
+}
+
+#[test]
+fn ui_rejects_non_ascii_hex_without_panicking() {
+    let s = start();
+    // "aéa" has an even byte length; slicing it two bytes at a time would
+    // split the "é" and panic the request thread.
+    for data in ["a\u{e9}a", "\u{e9}\u{e9}", "zz"] {
+        let leaves = json!([{"version": "c0", "kind": "raw", "data": data}, {"version": "c0", "kind": "raw", "data": "51"}]);
+        let (st, r) = api(
+            &s,
+            "address",
+            json!({"network": "regtest", "leaves": leaves}),
+        );
+        assert_eq!(st, 422, "{data:?}: {r}");
+    }
+    assert_eq!(api(&s, "info", json!({})).0, 200);
 }

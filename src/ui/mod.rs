@@ -54,6 +54,11 @@ fn hexe(b: &[u8]) -> String {
 
 fn hexd(s: &str) -> Result<Vec<u8>, String> {
     let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    // Non-ASCII input would make the byte slicing below split a character
+    // and panic the request thread.
+    if !s.is_ascii() {
+        return Err("hex must contain only 0-9 and a-f".into());
+    }
     if s.len() % 2 != 0 {
         return Err("hex must have an even number of digits".into());
     }
