@@ -1,6 +1,6 @@
 [package]
 name = "shorproof"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Quantum-protection Bitcoin script engine (port of Bitcoin Core): P2MR, CHECKSIGMUX and SHRINCS post-quantum signatures, plus CTV and CSFS, as [forks] switches"
 license = "MIT"
