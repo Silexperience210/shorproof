@@ -8,11 +8,14 @@
 //! shorproof p2mr [--hrp bc|tb|bcrt] [c0:|c2:|c4:]<leaf-script-hex>...
 //! shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--key-out FILE] [--state FILE]
 //! shorproof shrincs-sign --key KEYFILE --state FILE --msg <hex> [--ctx <hex>]
+//! shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR]
 //! ```
 
 #![allow(clippy::manual_is_multiple_of)]
 
 use std::process::ExitCode;
+
+mod ui;
 
 use bitcoin::consensus::deserialize;
 use bitcoin::{Amount, ScriptBuf, Transaction, TxOut};
@@ -32,6 +35,7 @@ USAGE:
   shorproof p2mr [--hrp bc|tb|bcrt] [c0:|c2:|c4:]<leaf-script-hex>...   (P2MR output; c2: PQC leaf, c4: SHRINCSnet ECC leaf)
   shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--key-out FILE] [--state FILE]  (EXPERIMENTAL post-quantum key)
   shorproof shrincs-sign --key KEYFILE --state FILE --msg <hex> [--ctx <hex>]  (signs, managing the state counter)
+  shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR]  (local web interface in your browser)
 
 Without --config, every fork is OFF (today's Bitcoin rules)."
     );
@@ -306,6 +310,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             eprintln!("{} bytes, {mode}", sig.len());
             Ok(ExitCode::SUCCESS)
         }
+        "ui" => ui::run(&args[1..]),
         "flags" => {
             let o = parse_opts(&args[1..])?;
             println!(

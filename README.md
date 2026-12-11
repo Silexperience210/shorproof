@@ -264,6 +264,27 @@ policy flags. P2MR follows BIP-360's "Script Validation" text step by step.
 
 ## Using it
 
+### Graphical interface
+
+```
+$ shorproof ui
+Shorproof UI: http://127.0.0.1:8521/?t=…   ← open this link in your browser
+```
+
+The page is in French or English and has four tabs:
+
+* **Keys**: SHRINCS keys and their stateful signer.
+* **P2MR address**: build an address from 0xc2, 0xc4 or 0xc0 leaves.
+* **Verify**: check a transaction under any rule set. It includes a real
+  SHRINCSnet transaction to try.
+* **Rules**: presets, TOML, and the flags they produce.
+
+The server listens on 127.0.0.1 only. Its API needs the random token printed
+at start-up, and keys stay in `~/.shorproof/keys/` (owner-only files).
+Mainnet addresses are disabled.
+
+![shorproof ui](docs/img/ui.png)
+
 ### Library
 
 ```rust
@@ -298,6 +319,7 @@ time or audited.
 ### CLI
 
 ```
+$ shorproof ui                                  # graphical interface in your browser
 $ shorproof shrincs-keygen --depth 8 --key-out k.key --state k.state   # EXPERIMENTAL post-quantum key + c2 leaf + state file
 $ shorproof shrincs-sign --key k.key --state k.state --msg <hex>   # stateful while it is safe, then stateless
 $ shorproof p2mr --hrp bcrt c2:<leaf-hex> c4:<leaf-hex> <c0-leaf-hex>…   # P2MR address + control blocks
@@ -352,7 +374,8 @@ SHRINCSnet signet.
 
 CTV et CSFS sont aussi présents. Chaque règle s'active séparément dans
 `[forks]`, et tout est désactivé par défaut. Installation : voir
-[INSTALL.md](INSTALL.md).
+[INSTALL.md](INSTALL.md). Interface graphique : `shorproof ui`, puis ouvre
+le lien affiché dans ton navigateur.
 
 **Fiabilité.** Le SHRINCS de Shorproof reproduit **à l'octet près** les
 fichiers de test officiels. Il passe tous les vecteurs de Core, des BIP et

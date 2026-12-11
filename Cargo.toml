@@ -16,6 +16,7 @@ p521 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 rayon = { version = "1", optional = true }
 secp256k1 = { version = "0.33", features = ["std", "global-context"] }
 serde = { version = "1.0.200", features = ["derive"] }
+serde_json = "1.0.157"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]

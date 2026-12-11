@@ -2,6 +2,7 @@
 
 > **En bref (FR)** — Sur Linux ou macOS : `git clone https://github.com/Silexperience210/shorproof && cd shorproof && ./scripts/install.sh`.
 > Le script vérifie Rust et le compilateur C, compile, lance les tests, puis installe la commande `shorproof`.
+> Interface graphique : `shorproof ui`, puis ouvre dans ton navigateur le lien affiché.
 > Code expérimental : **uniquement regtest ou signet, jamais de vrais fonds.**
 
 ## 1. Requirements
@@ -103,6 +104,36 @@ shrincsnet = 0
 
 The tool refuses inconsistent configs. For example, `shrincsnet` and
 `checksigmux` define leaf 0xc2 differently, so they cannot both be on.
+
+### Graphical interface (easiest)
+
+```sh
+shorproof ui
+```
+
+It prints a link such as `http://127.0.0.1:8521/?t=…`; open it in your
+browser. The page offers four tabs:
+
+* create SHRINCS keys and sign with them;
+* build P2MR addresses;
+* verify transactions under any rule set ("Load a real SHRINCSnet
+  transaction" shows one);
+* see what each rule set switches on.
+
+Options:
+
+* `--listen 127.0.0.1:PORT` changes the port.
+* `--data-dir DIR` changes where keys are stored (default `~/.shorproof`).
+* On a headless Raspberry Pi, keep the default address and reach it from
+  your computer with an SSH tunnel:
+
+  ```sh
+  ssh -L 8521:127.0.0.1:8521 pi@raspberrypi
+  ```
+
+  Then open the link on your computer. Listening on another address is
+  possible, but then anyone on the network who has the link controls your
+  test keys.
 
 ### Command line
 

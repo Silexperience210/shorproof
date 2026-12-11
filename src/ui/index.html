@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shorproof</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #14161a; --muted: #5d6573; --line: #e2e5ea;
+  --accent: #2f5bea; --accent-ink: #ffffff; --ok: #137a3f; --ok-bg: #e7f6ed; --bad: #b42318; --bad-bg: #fdecea;
+  --warn: #8a5a00; --warn-bg: #fff4d6; --chip: #eef1f6; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0f1115; --panel: #171a20; --ink: #e8eaee; --muted: #9aa3b2; --line: #2a2f38; --accent: #7aa2ff;
+    --accent-ink: #0b0d12; --ok: #5fd08f; --ok-bg: #12291c; --bad: #ff8a80; --bad-bg: #2e1514; --warn: #f5c451;
+    --warn-bg: #2b230c; --chip: #222733; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+header { background: var(--panel); border-bottom: 1px solid var(--line); }
+.wrap { max-width: 980px; margin: 0 auto; padding: 0 20px; }
+.top { display: flex; align-items: center; gap: 14px; padding: 14px 0 10px; }
+.logo { font-weight: 700; font-size: 20px; letter-spacing: -0.01em; }
+.logo span { color: var(--accent); }
+.ver { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+.banner { background: var(--warn-bg); color: var(--warn); font-size: 13px; padding: 7px 0; border-top: 1px solid var(--line); }
+nav { display: flex; gap: 4px; }
+nav button { border: 0; background: none; color: var(--muted); font: inherit; font-weight: 600; padding: 10px 12px; border-bottom: 2px solid transparent; cursor: pointer; }
+nav button.on { color: var(--ink); border-bottom-color: var(--accent); }
+main { padding: 22px 0 60px; }
+section { display: none; } section.on { display: block; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+h2 { font-size: 16px; margin: 0 0 4px; } .lead { color: var(--muted); margin: 0 0 14px; font-size: 14px; }
+label { display: block; font-size: 13px; font-weight: 600; margin: 10px 0 4px; }
+input, select, textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; }
+textarea { font-family: var(--mono); font-size: 12.5px; min-height: 90px; resize: vertical; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; } .row > * { flex: 1; min-width: 140px; }
+.row > .narrow { flex: 0 0 130px; min-width: 0; }
+button.go { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 7px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; margin-top: 14px; }
+button.ghost { background: none; color: var(--accent); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+button:disabled { opacity: .55; cursor: wait; }
+.hint { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+.hex { font-family: var(--mono); font-size: 12.5px; word-break: break-all; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; max-height: 150px; overflow: auto; }
+.kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; align-items: start; margin-top: 12px; font-size: 14px; }
+.kv > div:nth-child(odd) { color: var(--muted); font-size: 13px; padding-top: 8px; }
+.copy { display: flex; gap: 8px; align-items: start; } .copy .hex { flex: 1; }
+.result { border-radius: 10px; padding: 14px 16px; margin-top: 14px; font-weight: 600; }
+.result.ok { background: var(--ok-bg); color: var(--ok); } .result.bad { background: var(--bad-bg); color: var(--bad); }
+.result small { display: block; font-weight: 400; color: var(--ink); margin-top: 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; } .chip { background: var(--chip); border-radius: 99px; padding: 2px 9px; font-size: 12px; font-family: var(--mono); }
+.chip.new { background: var(--accent); color: var(--accent-ink); }
+.keys { display: grid; gap: 10px; } .key { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.key b { font-size: 15px; } .key .meta { color: var(--muted); font-size: 13px; }
+.leafrow { display: grid; grid-template-columns: 170px 160px 1fr auto; gap: 8px; margin-top: 8px; align-items: center; }
+.check { display: flex; gap: 8px; align-items: center; margin-top: 12px; font-size: 14px; } .check input { width: auto; }
+.err { color: var(--bad); margin-top: 10px; font-size: 14px; }
+.empty { color: var(--muted); font-size: 14px; }
+.lang { display: flex; gap: 2px; } .lang button { background: none; border: 1px solid var(--line); color: var(--muted); padding: 3px 8px; font: inherit; font-size: 12px; cursor: pointer; }
+.lang button.on { color: var(--ink); border-color: var(--accent); }
+.lang button:first-child { border-radius: 6px 0 0 6px; } .lang button:last-child { border-radius: 0 6px 6px 0; }
+@media (max-width: 640px) { .kv { grid-template-columns: 1fr; } .kv > div:nth-child(odd) { padding-top: 6px; } .leafrow { grid-template-columns: 1fr 1fr auto; padding-bottom: 8px; border-bottom: 1px solid var(--line); } .leafrow input { grid-column: 1 / -1; grid-row: 2; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="top">
+      <div class="logo">Shor<span>proof</span></div>
+      <div class="ver" id="ver"></div>
+      <div class="spacer"></div>
+      <div class="lang"><button data-lang="fr">FR</button><button data-lang="en">EN</button></div>
+    </div>
+    <nav>
+      <button data-tab="keys" class="on" data-i18n="tab_keys"></button>
+      <button data-tab="address" data-i18n="tab_address"></button>
+      <button data-tab="verify" data-i18n="tab_verify"></button>
+      <button data-tab="rules" data-i18n="tab_rules"></button>
+    </nav>
+  </div>
+  <div class="banner"><div class="wrap" data-i18n="banner"></div></div>
+</header>
+
+<main class="wrap">
+  <div id="notoken" class="card" style="display:none"><h2 data-i18n="notoken_t"></h2><p class="lead" data-i18n="notoken"></p></div>
+
+  <section id="keys" class="on">
+    <div class="card">
+      <h2 data-i18n="keys_t"></h2>
+      <p class="lead" data-i18n="keys_lead"></p>
+      <div id="keylist" class="keys"></div>
+      <div class="hint" id="keysdir"></div>
+    </div>
+    <div class="card">
+      <h2 data-i18n="new_t"></h2>
+      <p class="lead" data-i18n="new_lead"></p>
+      <div class="row">
+        <div><label data-i18n="name"></label><input id="kg_name" value="test-key" maxlength="40"></div>
+        <div><label data-i18n="shape"></label>
+          <select id="kg_shape"><option value="u" data-i18n="unbalanced"></option><option value="b" data-i18n="balanced"></option></select></div>
+        <div class="narrow"><label data-i18n="depth"></label><input id="kg_depth" type="number" min="1" max="255" value="8"></div>
+      </div>
+      <div class="hint" id="kg_hint"></div>
+      <button class="go" id="kg_go" data-i18n="create"></button>
+      <div id="kg_out"></div>
+    </div>
+    <div class="card">
+      <h2 data-i18n="sign_t"></h2>
+      <p class="lead" data-i18n="sign_lead"></p>
+      <div class="row">
+        <div><label data-i18n="key"></label><select id="sg_key"></select></div>
+        <div style="flex:2"><label data-i18n="message"></label><input id="sg_msg" placeholder="e.g. 32-byte hash in hex" value="0000000000000000000000000000000000000000000000000000000000000000"></div>
+      </div>
+      <button class="go" id="sg_go" data-i18n="sign"></button>
+      <div id="sg_out"></div>
+    </div>
+  </section>
+
+  <section id="address">
+    <div class="card">
+      <h2 data-i18n="addr_t"></h2>
+      <p class="lead" data-i18n="addr_lead"></p>
+      <div class="row"><div class="narrow"><label data-i18n="network"></label>
+        <select id="ad_net"><option value="regtest">regtest</option><option value="signet">signet</option></select></div></div>
+      <label data-i18n="leaves"></label>
+      <div id="leaves"></div>
+      <button class="ghost" id="ad_add" style="margin-top:10px" data-i18n="add_leaf"></button>
+      <div><button class="go" id="ad_go" data-i18n="build"></button></div>
+      <div id="ad_out"></div>
+    </div>
+  </section>
+
+  <section id="verify">
+    <div class="card">
+      <h2 data-i18n="ver_t"></h2>
+      <p class="lead" data-i18n="ver_lead"></p>
+      <button class="ghost" id="vf_sample" data-i18n="sample"></button>
+      <label data-i18n="tx"></label>
+      <textarea id="vf_tx" spellcheck="false"></textarea>
+      <label data-i18n="prevouts"></label>
+      <textarea id="vf_prev" spellcheck="false" style="min-height:60px" placeholder="5220…:100000"></textarea>
+      <div class="hint" data-i18n="prevouts_hint"></div>
+      <div class="row">
+        <div><label data-i18n="ruleset"></label><select id="vf_rules"></select></div>
+        <div class="narrow"><label data-i18n="height"></label><input id="vf_height" type="number" min="0" value="0"></div>
+      </div>
+      <label class="check"><input type="checkbox" id="vf_policy"> <span data-i18n="policy"></span></label>
+      <button class="go" id="vf_go" data-i18n="verify"></button>
+      <div id="vf_out"></div>
+    </div>
+  </section>
+
+  <section id="rules">
+    <div class="card">
+      <h2 data-i18n="rules_t"></h2>
+      <p class="lead" data-i18n="rules_lead"></p>
+      <div class="row"><div><label data-i18n="preset"></label><select id="ru_preset"></select></div>
+        <div class="narrow"><label data-i18n="height"></label><input id="ru_height" type="number" min="0" value="0"></div></div>
+      <div class="hint" id="ru_desc"></div>
+      <label data-i18n="toml"></label>
+      <textarea id="ru_toml" spellcheck="false"></textarea>
+      <div class="hint" data-i18n="toml_hint"></div>
+      <button class="go" id="ru_go" data-i18n="show_flags"></button>
+      <div id="ru_out"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const SAMPLE = {"tx":"020000000001017ff837255900f07637c9184597988ecc2b5d00765af462faacad900f31cb95e20000000000fdffffff02a086010000000000225220e972a77e9b73a1dba548e2f87c42a9ac7b1af07012b9c7e8995152704f49431c83aa0a000000000022522092bfd2c051a51d24b19ae3b416fd5c3987def88b0060913944d41c9bd2b9eba103840166ba3d3b0f0504e821859156ed6ac2a6cc5d98baf21ec8bf3dff5f65dee636983d3d77d1025219712ac234b738f97a370149f9fdc6ec14988dc7e38f2056061bfa01939defd3cb3fa28faf539dad4c9904509987ccf6f4b9978d9644d159c320e182bd7b2e90e2cc7bcb2634c5b513e0264344764a40ce99acaa38153882fc836ebde3444201f083081bcbaf56d33c4016258abd952695976074411a29b9adae3c260a0817e9e2021ff6fb7203280db6eb97b903d7079e6bea3ddd93d2b5f2209dc6bcd0d626e1ac21c5a09a0d10114cbb1530d9933c273e3ec32e5afadbf7d569747e83b649f4e8c2f3ca050000","prevouts":[{"script_pubkey":"522092bfd2c051a51d24b19ae3b416fd5c3987def88b0060913944d41c9bd2b9eba1","sats":799405}],"txid":"e4a6024f4b552e61e51958eb1f83dfae4d191cd68009d515f3a43ff78bb86f6d","height":1483};
+const T = {
+  en: {
+    tab_keys: "Keys", tab_address: "P2MR address", tab_verify: "Verify", tab_rules: "Rules",
+    banner: "⚠ Test networks only (regtest, signet). Experimental, unreviewed code — never use it with real funds.",
+    notoken_t: "Access token missing", notoken: "Open the full link printed in the terminal by `shorproof ui` (it ends with ?t=…).",
+    keys_t: "Your post-quantum keys", keys_lead: "SHRINCS keys stored on this machine. Each one signs a limited number of times with small signatures, then with larger stateless ones.",
+    no_keys: "No key yet. Create one below.", keys_dir: "Folder: ",
+    new_t: "Create a SHRINCS key", new_lead: "Generated from your system's randomness. The secret key and its state counter are saved as owner-only files.",
+    name: "Name", shape: "Tree shape", unbalanced: "Unbalanced (few small signatures)", balanced: "Balanced (many signatures)", depth: "Depth",
+    hint_u: n => `${n + 1} stateful signatures (548 to ${548 + 16 * (n - 1)} bytes), then stateless (5,777 bytes).`,
+    hint_b: n => `${(2 ** n).toLocaleString()} stateful signatures of ${548 + 16 * (n - 1)} bytes. Max depth 16 here (creation time doubles with each level).`,
+    create: "Create the key", created: "Key created",
+    sign_t: "Sign a message", sign_lead: "Uses the next stateful leaf while it is safe; the counter is saved before the signature is shown.",
+    key: "Key", message: "Message (hex)", sign: "Sign", signed: "Signature",
+    pubkey: "Public key", leafkey: "Key for a leaf", leaf: "Leaf script (c2)", state: "State", structure: "Tree", file: "File",
+    bytes: "Size", mode: "Mode", use_in_addr: "Use in an address",
+    addr_t: "Build a P2MR address", addr_lead: "A P2MR output commits to a tree of scripts and exposes no public key until it is spent. Leaf c2: post-quantum (SHRINCS, hybrids). Leaf c4: P-521 (SHRINCSnet). Leaf c0: tapscript (BIP 360).",
+    network: "Network", leaves: "Leaves", add_leaf: "+ Add a leaf", build: "Build the address",
+    v_c2: "c2 · PQC", v_c4: "c4 · P-521", v_c0: "c0 · tapscript", k_checksig: "Key", k_raw: "Raw script",
+    data_ph_key: "public key hex (→ <key> OP_CHECKSIG), or key:name", data_ph_raw: "script in hex",
+    address: "Address", spk: "scriptPubKey", control: "Control blocks",
+    ver_t: "Verify a transaction", ver_lead: "Checks every input's scripts against the outputs they spend, under the rules you choose. Nothing is sent anywhere.",
+    sample: "Load a real SHRINCSnet transaction", tx: "Transaction (hex)", prevouts: "Spent outputs, one per input",
+    prevouts_hint: "One line per input, in order: scriptPubKey-hex:amount-in-sats", ruleset: "Rules", height: "Block height", policy: "Mempool policy (stricter)",
+    verify: "Verify", valid: "✓ Valid", invalid: "✗ Invalid", inputs: "Inputs", flags_used: "Flags used",
+    rules_t: "Rules (soft forks)", rules_lead: "Every soft fork is a switch. All off = today's Bitcoin. Pick a preset or edit the TOML; the Verify tab uses the same presets.",
+    preset: "Preset", toml: "Configuration (TOML)", toml_hint: "Edits here are used by “Show flags” only.", show_flags: "Show flags", consensus: "Consensus", policyf: "Policy",
+    p_bitcoin: "Today's Bitcoin rules (everything off).", p_shrincsnet: "P2MR as run on the public SHRINCSnet signet: SHRINCS, P-521, hybrid keys, Tripwire.",
+    p_shrincsnet_csfs_pq: "SHRINCSnet + experimental post-quantum OP_CHECKSIGFROMSTACK (a shorproof proposal).",
+    p_checksigmux: "P2MR + the pqc-workgroup CHECKSIGMUX draft with SHRINCS (experimental cost).", p_covenants: "CTV (BIP 119) and CSFS (BIP 348) only.",
+    custom: "Custom (TOML from the Rules tab)", copy: "Copy", copied: "Copied", working: "Working…", note: "Note",
+    shape_unbalanced: d => `unbalanced tree, depth ${d}`, shape_balanced: d => `balanced tree, depth ${d}`,
+    st_next: (left, next) => `${left.toLocaleString()} stateful signature${left > 1 ? "s" : ""} left (next counter ${next})`,
+    st_exhausted: "stateful leaves used up: stateless signatures (5,777 bytes)", st_unavailable: "no trustworthy state file: stateless signatures only",
+    st_error: d => `state unreadable: ${d}`, m_stateful: n => `stateful, counter ${n}`, m_stateless: "stateless",
+    in_p2mr: (leaf, d) => `P2MR, leaf ${leaf}, tree depth ${d}`, in_p2tr: "P2TR (key path exposed to Shor)", in_other: "other",
+    single_leaf: "Single-leaf tree: SHRINCSnet (BIP 360 0.12) treats it as anyone-can-spend. Add a second leaf for SHRINCSnet.",
+  },
+  fr: {
+    tab_keys: "Clés", tab_address: "Adresse P2MR", tab_verify: "Vérifier", tab_rules: "Règles",
+    banner: "⚠ Réseaux de test uniquement (regtest, signet). Code expérimental, non relu : jamais avec de vrais fonds.",
+    notoken_t: "Jeton d'accès manquant", notoken: "Ouvre le lien complet affiché dans le terminal par `shorproof ui` (il se termine par ?t=…).",
+    keys_t: "Tes clés post-quantiques", keys_lead: "Clés SHRINCS stockées sur cette machine. Chacune signe un nombre limité de fois avec de petites signatures, puis avec de plus grandes, sans état.",
+    no_keys: "Aucune clé pour l'instant. Crée-en une ci-dessous.", keys_dir: "Dossier : ",
+    new_t: "Créer une clé SHRINCS", new_lead: "Générée avec l'aléa de ton système. La clé secrète et son compteur d'état sont enregistrés dans des fichiers lisibles par toi seul.",
+    name: "Nom", shape: "Forme de l'arbre", unbalanced: "Déséquilibré (peu de petites signatures)", balanced: "Équilibré (beaucoup de signatures)", depth: "Profondeur",
+    hint_u: n => `${n + 1} signatures à état (548 à ${548 + 16 * (n - 1)} octets), puis sans état (5 777 octets).`,
+    hint_b: n => `${(2 ** n).toLocaleString("fr")} signatures à état de ${548 + 16 * (n - 1)} octets. Profondeur max 16 ici (le temps de création double à chaque niveau).`,
+    create: "Créer la clé", created: "Clé créée",
+    sign_t: "Signer un message", sign_lead: "Utilise la prochaine feuille à état tant que c'est sûr ; le compteur est enregistré avant d'afficher la signature.",
+    key: "Clé", message: "Message (hex)", sign: "Signer", signed: "Signature",
+    pubkey: "Clé publique", leafkey: "Clé pour une feuille", leaf: "Script de feuille (c2)", state: "État", structure: "Arbre", file: "Fichier",
+    bytes: "Taille", mode: "Mode", use_in_addr: "Utiliser dans une adresse",
+    addr_t: "Construire une adresse P2MR", addr_lead: "Une sortie P2MR s'engage sur un arbre de scripts et n'expose aucune clé publique avant d'être dépensée. Feuille c2 : post-quantique (SHRINCS, hybrides). Feuille c4 : P-521 (SHRINCSnet). Feuille c0 : tapscript (BIP 360).",
+    network: "Réseau", leaves: "Feuilles", add_leaf: "+ Ajouter une feuille", build: "Construire l'adresse",
+    v_c2: "c2 · PQC", v_c4: "c4 · P-521", v_c0: "c0 · tapscript", k_checksig: "Clé", k_raw: "Script brut",
+    data_ph_key: "clé publique en hex (→ <clé> OP_CHECKSIG), ou key:nom", data_ph_raw: "script en hex",
+    address: "Adresse", spk: "scriptPubKey", control: "Blocs de contrôle",
+    ver_t: "Vérifier une transaction", ver_lead: "Vérifie les scripts de chaque entrée face aux sorties qu'elle dépense, selon les règles choisies. Rien n'est envoyé nulle part.",
+    sample: "Charger une vraie transaction SHRINCSnet", tx: "Transaction (hex)", prevouts: "Sorties dépensées, une par entrée",
+    prevouts_hint: "Une ligne par entrée, dans l'ordre : scriptPubKey-hex:montant-en-sats", ruleset: "Règles", height: "Hauteur de bloc", policy: "Politique mempool (plus stricte)",
+    verify: "Vérifier", valid: "✓ Valide", invalid: "✗ Invalide", inputs: "Entrées", flags_used: "Drapeaux utilisés",
+    rules_t: "Règles (soft forks)", rules_lead: "Chaque soft fork est un interrupteur. Tout éteint = le Bitcoin d'aujourd'hui. Choisis un préréglage ou modifie le TOML ; l'onglet Vérifier utilise les mêmes préréglages.",
+    preset: "Préréglage", toml: "Configuration (TOML)", toml_hint: "Les modifications ici servent seulement à « Afficher les drapeaux ».", show_flags: "Afficher les drapeaux", consensus: "Consensus", policyf: "Politique",
+    p_bitcoin: "Les règles de Bitcoin aujourd'hui (tout éteint).", p_shrincsnet: "P2MR comme sur le signet public SHRINCSnet : SHRINCS, P-521, clés hybrides, Tripwire.",
+    p_shrincsnet_csfs_pq: "SHRINCSnet + OP_CHECKSIGFROMSTACK post-quantique expérimental (proposition de shorproof).",
+    p_checksigmux: "P2MR + le brouillon CHECKSIGMUX du pqc-workgroup avec SHRINCS (coût expérimental).", p_covenants: "CTV (BIP 119) et CSFS (BIP 348) seulement.",
+    custom: "Personnalisé (TOML de l'onglet Règles)", copy: "Copier", copied: "Copié", working: "En cours…", note: "Note",
+    shape_unbalanced: d => `arbre déséquilibré, profondeur ${d}`, shape_balanced: d => `arbre équilibré, profondeur ${d}`,
+    st_next: (left, next) => `${left.toLocaleString("fr")} signature${left > 1 ? "s" : ""} à état restante${left > 1 ? "s" : ""} (prochain compteur ${next})`,
+    st_exhausted: "feuilles à état épuisées : signatures sans état (5 777 octets)", st_unavailable: "pas de fichier d'état fiable : signatures sans état uniquement",
+    st_error: d => `état illisible : ${d}`, m_stateful: n => `à état, compteur ${n}`, m_stateless: "sans état",
+    in_p2mr: (leaf, d) => `P2MR, feuille ${leaf}, profondeur ${d}`, in_p2tr: "P2TR (chemin de clé exposé à Shor)", in_other: "autre",
+    single_leaf: "Arbre à une seule feuille : SHRINCSnet (BIP 360 0.12) le considère comme dépensable par n'importe qui. Ajoute une deuxième feuille pour SHRINCSnet.",
+  },
+};
+let lang = "en";
+try { lang = localStorage.getItem("shorproof_lang") || (navigator.language || "en").slice(0, 2); } catch (_) {}
+if (!T[lang]) lang = "en";
+const t = (k, ...a) => { const v = T[lang][k] ?? T.en[k] ?? k; return typeof v === "function" ? v(...a) : v; };
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+let token = new URLSearchParams(location.search).get("t");
+try {
+  if (token) { sessionStorage.setItem("shorproof_token", token); history.replaceState(null, "", location.pathname); }
+  else token = sessionStorage.getItem("shorproof_token");
+} catch (_) {}
+
+let info = { keys: [], presets: [] };
+const stateText = s => s.kind === "next" ? t("st_next", s.left, s.next) : s.kind === "error" ? t("st_error", s.detail) : t("st_" + s.kind);
+const inputText = x => x.type === "p2mr" ? (x.leaf ? t("in_p2mr", x.leaf, x.depth) : "P2MR") : t("in_" + x.type);
+
+async function api(name, body) {
+  const r = await fetch("/api/" + name, { method: "POST", headers: { "Content-Type": "application/json", "X-Shorproof-Token": token || "" }, body: JSON.stringify(body || {}) });
+  const j = await r.json().catch(() => ({ error: "HTTP " + r.status }));
+  if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+
+function copyBox(hex) {
+  const id = "c" + Math.random().toString(36).slice(2);
+  return `<div class="copy"><div class="hex" id="${id}">${esc(hex)}</div><button class="ghost" data-copy="${id}">${t("copy")}</button></div>`;
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-copy]"); if (!b) return;
+  const text = $(b.dataset.copy).textContent;
+  (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => { b.textContent = t("copied"); setTimeout(() => b.textContent = t("copy"), 1200); }).catch(() => {});
+});
+
+async function busy(btn, out, fn) {
+  btn.disabled = true; const label = btn.textContent; btn.textContent = t("working"); out.innerHTML = "";
+  try { await fn(); } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+
+function applyLang() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i18n]").forEach(el => el.textContent = t(el.dataset.i18n));
+  document.querySelectorAll(".lang button").forEach(b => b.classList.toggle("on", b.dataset.lang === lang));
+  kgHint(); renderKeys(); renderPresets(); renderLeaves();
+}
+document.querySelectorAll(".lang button").forEach(b => b.onclick = () => { lang = b.dataset.lang; try { localStorage.setItem("shorproof_lang", lang); } catch (_) {} applyLang(); });
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
+});
+
+// ---- Keys
+function kgHint() {
+  const n = Math.max(1, +$("kg_depth").value || 1), b = $("kg_shape").value === "b";
+  $("kg_depth").max = b ? 16 : 255;
+  $("kg_hint").textContent = b ? t("hint_b", Math.min(n, 16)) : t("hint_u", Math.min(n, 255));
+}
+$("kg_depth").oninput = kgHint; $("kg_shape").onchange = kgHint;
+
+function renderKeys() {
+  const list = $("keylist");
+  list.innerHTML = info.keys.length ? info.keys.map(k => `<div class="key"><b>${esc(k.name)}</b> <span class="meta">· ${esc(t("shape_" + k.shape, k.depth))}</span>
+    <div class="meta">${esc(stateText(k.state))}</div><div class="kv"><div>${t("leafkey")}</div><div>${copyBox(k.key)}</div></div>
+    <button class="ghost" data-usekey="${esc(k.name)}" style="margin-top:8px">${t("use_in_addr")}</button></div>`).join("")
+    : `<div class="empty">${t("no_keys")}</div>`;
+  if (info.keys_dir) $("keysdir").textContent = t("keys_dir") + info.keys_dir;
+  const sel = $("sg_key"), cur = sel.value;
+  sel.innerHTML = info.keys.map(k => `<option>${esc(k.name)}</option>`).join("");
+  if (cur) sel.value = cur;
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-usekey]"); if (!b) return;
+  leaves.push({ version: "c2", kind: "checksig", data: "key:" + b.dataset.usekey }); renderLeaves();
+  document.querySelector('nav button[data-tab="address"]').click();
+});
+
+async function refresh() { info = await api("info"); $("ver").textContent = "v" + info.version; renderKeys(); renderPresets(); }
+
+$("kg_go").onclick = () => busy($("kg_go"), $("kg_out"), async () => {
+  const r = await api("keygen", { name: $("kg_name").value, balanced: $("kg_shape").value === "b", depth: +$("kg_depth").value });
+  $("kg_out").innerHTML = `<div class="result ok">${t("created")}: ${esc(r.name)}<small>${esc(stateText(r.state))}</small></div>
+    <div class="kv"><div>${t("pubkey")}</div><div>${copyBox(r.pubkey)}</div><div>${t("leafkey")}</div><div>${copyBox(r.key)}</div>
+    <div>${t("leaf")}</div><div>${copyBox(r.leaf)}</div><div>${t("file")}</div><div class="hex">${esc(r.key_file)}</div></div>`;
+  await refresh(); $("sg_key").value = r.name;
+});
+
+$("sg_go").onclick = () => busy($("sg_go"), $("sg_out"), async () => {
+  const r = await api("sign", { name: $("sg_key").value, message: $("sg_msg").value });
+  $("sg_out").innerHTML = `<div class="kv"><div>${t("mode")}</div><div>${esc(r.counter === null ? t("m_stateless") : t("m_stateful", r.counter))}</div><div>${t("bytes")}</div><div>${r.bytes.toLocaleString(lang)}</div>
+    <div>${t("state")}</div><div>${esc(stateText(r.state))}</div><div>${t("signed")}</div><div>${copyBox(r.signature)}</div></div>`;
+  await refresh();
+});
+
+// ---- Address
+let leaves = [{ version: "c2", kind: "checksig", data: "" }, { version: "c4", kind: "checksig", data: "" }];
+function renderLeaves() {
+  $("leaves").innerHTML = leaves.map((l, i) => `<div class="leafrow">
+    <select data-li="${i}" data-f="version">${["c2", "c4", "c0"].map(v => `<option value="${v}" ${l.version === v ? "selected" : ""}>${t("v_" + v)}</option>`).join("")}</select>
+    <select data-li="${i}" data-f="kind"><option value="checksig" ${l.kind === "checksig" ? "selected" : ""}>${t("k_checksig")}</option><option value="raw" ${l.kind === "raw" ? "selected" : ""}>${t("k_raw")}</option></select>
+    <input data-li="${i}" data-f="data" value="${esc(l.data)}" placeholder="${t(l.kind === "raw" ? "data_ph_raw" : "data_ph_key")}" spellcheck="false" style="font-family:var(--mono);font-size:12.5px">
+    <button class="ghost" data-rm="${i}" title="remove">✕</button></div>`).join("");
+}
+$("leaves").addEventListener("input", e => { const el = e.target; if (el.dataset.li !== undefined) { leaves[+el.dataset.li][el.dataset.f] = el.value; if (el.dataset.f === "kind") renderLeaves(); } });
+$("leaves").addEventListener("change", e => { const el = e.target; if (el.dataset.li !== undefined) { leaves[+el.dataset.li][el.dataset.f] = el.value; if (el.dataset.f === "kind") renderLeaves(); } });
+$("leaves").addEventListener("click", e => { const b = e.target.closest("[data-rm]"); if (b) { leaves.splice(+b.dataset.rm, 1); renderLeaves(); } });
+$("ad_add").onclick = () => { leaves.push({ version: "c2", kind: "checksig", data: "" }); renderLeaves(); };
+$("ad_go").onclick = () => busy($("ad_go"), $("ad_out"), async () => {
+  const r = await api("address", { network: $("ad_net").value, leaves });
+  $("ad_out").innerHTML = `<div class="kv"><div>${t("address")}</div><div>${copyBox(r.address)}</div><div>${t("spk")}</div><div>${copyBox(r.script_pubkey)}</div>
+    ${r.leaves.map(l => `<div>${esc(l.version)}</div><div><div class="hint">script</div>${copyBox(l.script)}<div class="hint">control block</div>${copyBox(l.control_block)}</div>`).join("")}</div>
+    ${r.single_leaf ? `<div class="result bad" style="font-weight:400">${t("note")} : ${esc(t("single_leaf"))}</div>` : ""}`;
+});
+
+// ---- Rules / presets
+function renderPresets() {
+  const opts = info.presets.map(p => `<option value="${p.name}">${p.name}</option>`).join("");
+  for (const id of ["ru_preset", "vf_rules"]) { const s = $(id), cur = s.value; s.innerHTML = opts + (id === "vf_rules" ? `<option value="__custom">${t("custom")}</option>` : ""); if (cur) s.value = cur; }
+  presetChanged();
+}
+function presetChanged() {
+  const p = info.presets.find(x => x.name === $("ru_preset").value); if (!p) return;
+  $("ru_desc").textContent = t("p_" + p.name);
+  if (!$("ru_toml").dataset.edited) $("ru_toml").value = p.toml || "# everything off\n";
+}
+$("ru_preset").onchange = () => { delete $("ru_toml").dataset.edited; presetChanged(); };
+$("ru_toml").oninput = () => $("ru_toml").dataset.edited = "1";
+const chips = (names, mark) => `<div class="chips">${names.map(n => `<span class="chip ${mark(n) ? "new" : ""}">${esc(n)}</span>`).join("")}</div>`;
+const CORE = new Set(["P2SH", "STRICTENC", "DERSIG", "LOW_S", "NULLDUMMY", "SIGPUSHONLY", "MINIMALDATA", "DISCOURAGE_UPGRADABLE_NOPS", "CLEANSTACK", "CHECKLOCKTIMEVERIFY", "CHECKSEQUENCEVERIFY", "WITNESS", "DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM", "MINIMALIF", "NULLFAIL", "WITNESS_PUBKEYTYPE", "CONST_SCRIPTCODE", "TAPROOT", "DISCOURAGE_UPGRADABLE_TAPROOT_VERSION", "DISCOURAGE_OP_SUCCESS", "DISCOURAGE_UPGRADABLE_PUBKEYTYPE"]);
+$("ru_go").onclick = () => busy($("ru_go"), $("ru_out"), async () => {
+  const r = await api("flags", { toml: $("ru_toml").value, height: +$("ru_height").value });
+  $("ru_out").innerHTML = `<div class="kv"><div>${t("consensus")}</div><div>${chips(r.consensus, n => !CORE.has(n))}</div><div>${t("policyf")}</div><div>${chips(r.policy, n => !CORE.has(n))}</div></div>`;
+});
+
+// ---- Verify
+$("vf_sample").onclick = () => {
+  if (!SAMPLE) return;
+  $("vf_tx").value = SAMPLE.tx; $("vf_prev").value = SAMPLE.prevouts.map(p => p.script_pubkey + ":" + p.sats).join("\n");
+  $("vf_rules").value = "shrincsnet"; $("vf_height").value = SAMPLE.height;
+};
+$("vf_go").onclick = () => busy($("vf_go"), $("vf_out"), async () => {
+  const prevouts = $("vf_prev").value.split(/\n/).map(s => s.trim()).filter(Boolean).map(line => {
+    const [spk, sats] = line.split(":"); return { script_pubkey: (spk || "").trim(), sats: Number((sats || "").trim()) };
+  });
+  const custom = $("vf_rules").value === "__custom";
+  const r = await api("verify", { tx: $("vf_tx").value, prevouts, preset: custom ? undefined : $("vf_rules").value, toml: custom ? $("ru_toml").value : undefined, height: +$("vf_height").value, policy: $("vf_policy").checked });
+  $("vf_out").innerHTML = `<div class="result ${r.ok ? "ok" : "bad"}">${r.ok ? t("valid") : t("invalid")} <span style="font-weight:400">(${esc(r.mode)})</span>${r.error ? `<small>${esc(r.error)}</small>` : ""}</div>
+    <div class="kv"><div>txid</div><div class="hex">${esc(r.txid)}</div><div>${t("inputs")}</div><div>${r.inputs.map((x, i) => `#${i} : ${esc(inputText(x))} · ${x.sats.toLocaleString(lang)} sats`).join("<br>")}</div>
+    <div>${t("flags_used")}</div><div>${chips(r.flags, n => !CORE.has(n))}</div></div>`;
+});
+
+applyLang();
+if (!token) { $("notoken").style.display = "block"; }
+else refresh().catch(e => { $("notoken").style.display = "block"; $("notoken").querySelector("p").textContent = e.message; });
+</script>
+</body>
+</html>

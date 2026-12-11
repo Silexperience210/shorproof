@@ -1,0 +1,244 @@
+//! `shorproof ui`: start the real binary on a free port and drive its API
+//! over HTTP, as the page does.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+
+use serde_json::{Value, json};
+use shorproof::shrincs;
+
+struct Server {
+    child: Child,
+    addr: String,
+    token: String,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn start() -> Server {
+    let dir = std::env::temp_dir().join(format!("shorproof-ui-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_shorproof"))
+        .args(["ui", "--listen", "127.0.0.1:0", "--data-dir"])
+        .arg(&dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let url = line
+        .trim()
+        .strip_prefix("Shorproof UI: http://")
+        .unwrap()
+        .to_string();
+    let (addr, token) = url.split_once("/?t=").unwrap();
+    Server {
+        child,
+        addr: addr.to_string(),
+        token: token.to_string(),
+        dir,
+    }
+}
+
+/// Minimal HTTP client: returns (status, body).
+fn http(s: &Server, method: &str, path: &str, token: Option<&str>, body: &str) -> (u16, String) {
+    let (st, _, b) = http_full(s, method, path, token, body);
+    (st, b)
+}
+
+fn http_full(
+    s: &Server,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: &str,
+) -> (u16, String, String) {
+    let mut c = TcpStream::connect(&s.addr).unwrap();
+    let tok = token
+        .map(|t| format!("X-Shorproof-Token: {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        c,
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n{tok}Content-Length: {}\r\n\r\n{body}",
+        s.addr,
+        body.len()
+    )
+    .unwrap();
+    let mut resp = String::new();
+    c.read_to_string(&mut resp).unwrap();
+    let status = resp[9..12].parse().unwrap();
+    let (head, body) = resp
+        .split_once("\r\n\r\n")
+        .map(|(h, b)| (h.to_string(), b.to_string()))
+        .unwrap_or_default();
+    (status, head, body)
+}
+
+fn api(s: &Server, name: &str, body: Value) -> (u16, Value) {
+    let (st, b) = http(
+        s,
+        "POST",
+        &format!("/api/{name}"),
+        Some(&s.token),
+        &body.to_string(),
+    );
+    (st, serde_json::from_str(&b).unwrap())
+}
+
+#[test]
+fn ui_end_to_end() {
+    let s = start();
+    // Page, with security headers; API refuses requests without the token.
+    let (st, head, page) = http_full(&s, "GET", "/", None, "");
+    assert_eq!(st, 200);
+    assert!(page.contains("<title>Shorproof</title>"));
+    assert!(page.contains("Test networks only") && page.contains("Réseaux de test uniquement"));
+    for h in [
+        "Content-Security-Policy: default-src 'none'",
+        "X-Frame-Options: DENY",
+        "Referrer-Policy: no-referrer",
+    ] {
+        assert!(head.contains(h), "missing header {h}");
+    }
+    assert_eq!(http(&s, "POST", "/api/info", None, "{}").0, 403);
+    assert_eq!(
+        http(
+            &s,
+            "POST",
+            "/api/info",
+            Some("00112233445566778899aabbccddeeff"),
+            "{}"
+        )
+        .0,
+        403
+    );
+    assert_eq!(http(&s, "GET", "/api/info", Some(&s.token), "").0, 405);
+
+    // Keys: create, refuse duplicates and bad names, files are owner-only.
+    let (st, k) = api(&s, "keygen", json!({"name": "alice", "depth": 2}));
+    assert_eq!(st, 200, "{k}");
+    let pk = hex::decode(k["pubkey"].as_str().unwrap()).unwrap();
+    assert_eq!(pk.len(), 48);
+    assert_eq!(k["state"], json!({"kind": "next", "next": 0, "left": 3}));
+    assert_eq!(
+        api(&s, "keygen", json!({"name": "alice", "depth": 2})).0,
+        422
+    );
+    assert_eq!(
+        api(&s, "keygen", json!({"name": "../evil", "depth": 2})).0,
+        422
+    );
+    assert_eq!(
+        api(
+            &s,
+            "keygen",
+            json!({"name": "big", "depth": 17, "balanced": true})
+        )
+        .0,
+        422
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = std::fs::metadata(s.dir.join("keys/alice.key"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(m & 0o777, 0o600);
+    }
+
+    // Signing goes through the stateful signer: counters 0, 1, 2, then stateless.
+    for (i, want) in [Some(0), Some(1), Some(2), None].into_iter().enumerate() {
+        let msg = format!("{i:02x}");
+        let (st, r) = api(&s, "sign", json!({"name": "alice", "message": msg}));
+        assert_eq!(st, 200, "{r}");
+        assert_eq!(r["counter"].as_u64(), want);
+        let sig = hex::decode(r["signature"].as_str().unwrap()).unwrap();
+        assert!(shrincs::verify(&hex::decode(&msg).unwrap(), &sig, b"", &pk));
+    }
+    let (_, info) = api(&s, "info", json!({}));
+    assert_eq!(info["keys"][0]["state"]["kind"], "exhausted");
+
+    // Address from one of the keys + a raw leaf; mainnet refused.
+    let leaves = json!([{"version": "c2", "kind": "checksig", "data": "key:alice"}, {"version": "c0", "kind": "raw", "data": "51"}]);
+    let (st, a) = api(
+        &s,
+        "address",
+        json!({"network": "regtest", "leaves": leaves}),
+    );
+    assert_eq!(st, 200, "{a}");
+    assert!(a["address"].as_str().unwrap().starts_with("bcrt1z"));
+    assert_eq!(
+        a["leaves"][0]["script"].as_str().unwrap(),
+        format!("3101{}ac", hex::encode(&pk))
+    );
+    assert_eq!(
+        api(
+            &s,
+            "address",
+            json!({"network": "mainnet", "leaves": leaves})
+        )
+        .0,
+        422
+    );
+
+    // Verify a transaction mined on SHRINCSnet, and a tampered copy.
+    let d: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/shrincsnet/mined_sample.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let t = &d["txs"][0];
+    let prevouts: Vec<Value> = t["prevouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| json!({"script_pubkey": p["spk"], "sats": p["value"]}))
+        .collect();
+    let (st, v) = api(
+        &s,
+        "verify",
+        json!({"tx": t["tx"], "prevouts": prevouts, "preset": "shrincsnet"}),
+    );
+    assert_eq!((st, v["ok"].as_bool()), (200, Some(true)), "{v}");
+    assert_eq!(v["inputs"][0]["type"], "p2mr");
+    let mut bad = t["tx"].as_str().unwrap().to_string();
+    let i = bad.len() - 200;
+    bad.replace_range(i..i + 2, if &bad[i..i + 2] == "00" { "01" } else { "00" });
+    let (_, v) = api(
+        &s,
+        "verify",
+        json!({"tx": bad, "prevouts": prevouts, "preset": "shrincsnet"}),
+    );
+    assert_eq!(v["ok"].as_bool(), Some(false), "{v}");
+
+    // Rules: presets and custom TOML, inconsistent configs refused.
+    let (_, f) = api(&s, "flags", json!({"preset": "shrincsnet"}));
+    assert!(
+        f["consensus"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "SHRINCSNET")
+    );
+    let (st, e) = api(
+        &s,
+        "flags",
+        json!({"toml": "[forks]\nbip360 = true\nshrincsnet = true\nchecksigmux = true\n"}),
+    );
+    assert_eq!(st, 422, "{e}");
+}

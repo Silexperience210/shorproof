@@ -68,6 +68,7 @@ Other commands:
 | `tests/` | Core/BIP/Inquisition/SHRINCS/SHRINCSnet vectors, end-to-end tests |
 | `fuzz/`, `diff/` | coverage fuzzers; differential fuzzer against Core |
 | `integrations/floresta/` | patch making Floresta use shorproof |
+| `src/ui/` | `shorproof ui`: local HTTP server (`mod.rs`, std only) + embedded page (`index.html`, FR/EN); tested by `tests/ui.rs` |
 
 ## Invariants that are easy to break
 
@@ -81,6 +82,14 @@ Other commands:
   break the MSRV and Floresta.
 * The Floresta patch passes 32-bit flags. Rules above bit 31 (`csfs_pq`)
   are refused there.
+* `shorproof ui`:
+  * it binds to 127.0.0.1 by default;
+  * every API call checks the start-up token;
+  * mainnet addresses stay disabled;
+  * the "test networks only" banner stays on every page;
+  * no external scripts, fonts or CDNs (the CSP forbids them);
+  * strings are translated client-side, so new text needs both `en` and
+    `fr`.
 * Every new consensus rule needs:
   * a test that it fails without the rule;
   * a mutation check: inject a bug and confirm a test catches it;
