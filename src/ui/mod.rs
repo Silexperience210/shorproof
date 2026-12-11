@@ -49,6 +49,8 @@ const PRESETS: [(&str, &str); 5] = [
 ];
 
 struct Ui {
+    /// Data folder of a local SHRINCSnet node, whose RPC relays the spends built here.
+    node_datadir: Option<PathBuf>,
     token: String,
     keys_dir: PathBuf,
 }
@@ -152,6 +154,7 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
     let mut listen = "127.0.0.1:8521".to_string();
     let mut data_dir: Option<PathBuf> = None;
     let mut token_file: Option<PathBuf> = None;
+    let mut node_datadir: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -159,12 +162,17 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
             "--data-dir" => {
                 data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a folder")?))
             }
+            "--node-datadir" => {
+                node_datadir = Some(PathBuf::from(
+                    it.next().ok_or("--node-datadir needs a folder")?,
+                ))
+            }
             "--token-file" => {
                 token_file = Some(PathBuf::from(it.next().ok_or("--token-file needs a file")?))
             }
             other => {
                 return Err(format!(
-                    "unknown argument {other} (ui [--listen ADDR:PORT] [--data-dir DIR] [--token-file FILE])"
+                    "unknown argument {other} (ui [--listen ADDR:PORT] [--data-dir DIR] [--token-file FILE] [--node-datadir DIR])"
                 ));
             }
         }
@@ -190,6 +198,7 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
             None => random_token()?,
         },
         keys_dir,
+        node_datadir,
     });
     // Start-up messages ignore write errors: println! panics when nobody reads
     // stdout any more (`shorproof ui | head -1`, a test that read the link,
@@ -339,6 +348,8 @@ fn handle(mut stream: TcpStream, ui: &Ui) -> std::io::Result<()> {
         "address" => api_address(ui, &body),
         "verify" => api_verify(&body),
         "flags" => api_flags(&body),
+        "spend" => api_spend(ui, &body),
+        "broadcast" => api_broadcast(ui, &body),
         _ => Err("unknown API call".to_string()),
     };
     let (status, v) = match result {
@@ -424,6 +435,7 @@ fn api_info(ui: &Ui) -> Result<Value, String> {
         "version": env!("CARGO_PKG_VERSION"),
         "keys_dir": ui.keys_dir.display().to_string(),
         "keys": keys,
+        "can_broadcast": ui.node_datadir.is_some(),
         "presets": PRESETS.iter().map(|(n, t)| json!({"name": n, "toml": t})).collect::<Vec<_>>(),
     }))
 }
@@ -594,6 +606,242 @@ fn api_address(ui: &Ui, v: &Value) -> Result<Value, String> {
         // SHRINCSnet only executes 0xc2/0xc4 leaves: anyone can spend a 0xc0 one there.
         "c0_leaves": built.iter().filter(|(ver, _)| *ver == 0xc0).count(),
     }))
+}
+
+/// Script pubkey of an address: witness programs (`tb1z…` P2MR, `tb1q…`, v0…v16).
+fn spk_from_address(a: &str) -> Result<Vec<u8>, String> {
+    let (hrp, version, program) =
+        bitcoin::bech32::segwit::decode(a).map_err(|e| format!("address: {e}"))?;
+    let hrp = hrp.to_string();
+    if hrp != "tb" && hrp != "bcrt" && hrp != "bc" {
+        return Err(format!("address prefix {hrp}: expected tb… or bcrt…"));
+    }
+    let version = version.to_u8();
+    if version > 16 || program.len() < 2 || program.len() > 40 {
+        return Err("address: not a witness address".into());
+    }
+    let mut spk = vec![if version == 0 { 0x00 } else { 0x50 + version }];
+    shorproof::script::push_data(&mut spk, &program);
+    Ok(spk)
+}
+
+/// Minimal base64, for the RPC `Authorization` header (no extra dependency).
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// One JSON-RPC call to the local node (cookie authentication), for relaying.
+fn node_rpc(datadir: &Path, method: &str, params: Value) -> Result<Value, String> {
+    use std::io::{Read, Write};
+    let cookie_path = datadir.join("signet").join(".cookie");
+    let cookie = std::fs::read_to_string(&cookie_path).map_err(|e| {
+        format!(
+            "{}: {e} (is a SHRINCSnet node running with this datadir?)",
+            cookie_path.display()
+        )
+    })?;
+    let auth = base64(cookie.trim().as_bytes());
+    let body = json!({"jsonrpc": "1.0", "id": "shorproof-ui", "method": method, "params": params})
+        .to_string();
+    let mut c = std::net::TcpStream::connect("127.0.0.1:38332")
+        .map_err(|e| format!("node RPC on 127.0.0.1:38332: {e}"))?;
+    c.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .ok();
+    write!(
+        c,
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic {auth}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .map_err(|e| e.to_string())?;
+    let mut raw = String::new();
+    c.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let v: Value = serde_json::from_str(body.trim()).map_err(|_| {
+        format!(
+            "node RPC: unexpected reply: {}",
+            body.chars().take(200).collect::<String>()
+        )
+    })?;
+    if let Some(e) = v.get("error").filter(|e| !e.is_null()) {
+        return Err(format!("the node refused it: {e}"));
+    }
+    v.get("result").cloned().ok_or("node RPC: no result".into())
+}
+
+/// Builds and signs a P2MR spend of one output, with the key of the page.
+fn api_spend(ui: &Ui, v: &Value) -> Result<Value, String> {
+    let name = key_name(v)?;
+    let leaves = v
+        .get("leaves")
+        .and_then(Value::as_array)
+        .ok_or("missing field `leaves`")?;
+    if leaves.is_empty() {
+        return Err("no leaf: build the address first".into());
+    }
+    let tree = Tree::balanced(
+        leaves
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                leaf_script(ui, l).map(|(ver, s)| {
+                    let _ = i;
+                    Tree::leaf_with_version(ver, s)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    )
+    .ok_or("could not build the tree")?;
+    let spk = p2mr::script_pubkey(&tree.hash());
+
+    // The leaf we can sign: the 0xc2 one holding this key.
+    let sk = read_seckey(&ui.keys_dir.join(format!("{name}.key")))?;
+    let pk = shrincs::pubkey_from_seckey(&sk);
+    let wanted: Vec<u8> = [
+        &[0x31, shorproof::interpreter::P2MR_PQC_KEY_SHRINCS][..],
+        &pk,
+        &[shorproof::opcodes::OP_CHECKSIG],
+    ]
+    .concat();
+    let (idx, leaf_version, leaf_script) = tree
+        .leaves()
+        .iter()
+        .enumerate()
+        .find(|(_, (ver, s))| *ver & 0xfe == 0xc2 && *s == wanted.as_slice())
+        .map(|(i, (ver, s))| (i, *ver, s.to_vec()))
+        .ok_or_else(|| format!("key `{name}` is not in any 0xc2 leaf of this tree"))?;
+
+    let txid_hex = str_field(v, "txid")?.trim();
+    if txid_hex.len() != 64 || !txid_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("txid: 64 hex characters".into());
+    }
+    let vout: u32 = v
+        .get("vout")
+        .and_then(Value::as_u64)
+        .ok_or("missing field `vout`")? as u32;
+    let spent_sats: u64 = v
+        .get("sats")
+        .and_then(Value::as_u64)
+        .ok_or("missing field `sats`")?;
+    let dest = str_field(v, "dest")?.trim();
+    let dest_spk = if dest.bytes().all(|b| b.is_ascii_hexdigit()) && dest.len() % 2 == 0 {
+        hexd(dest)?
+    } else {
+        spk_from_address(dest)?
+    };
+    if dest_spk.is_empty() || dest_spk[0] == 0x6a {
+        return Err("destination: not a spendable script".into());
+    }
+    let fee_sats: u64 = v.get("fee_sats").and_then(Value::as_u64).unwrap_or(2000);
+    let dest_sats = spent_sats
+        .checked_sub(fee_sats)
+        .ok_or("the fee is larger than the amount spent")?;
+
+    // The transaction: one P2MR input, one output, no change.
+    let mut txid_bytes = hexd(txid_hex)?;
+    txid_bytes.reverse(); // display order -> internal byte order
+    use bitcoin::hashes::Hash;
+    let txid = bitcoin::Txid::from_slice(&txid_bytes).unwrap();
+    let spent = vec![TxOut {
+        value: Amount::from_sat(spent_sats),
+        script_pubkey: ScriptBuf::from_bytes(spk.clone()),
+    }];
+    let mut tx = Transaction {
+        version: bitcoin::transaction::Version::TWO,
+        lock_time: bitcoin::absolute::LockTime::ZERO,
+        input: vec![bitcoin::TxIn {
+            previous_output: bitcoin::OutPoint { txid, vout },
+            script_sig: ScriptBuf::new(),
+            sequence: bitcoin::Sequence::MAX,
+            witness: bitcoin::Witness::new(),
+        }],
+        output: vec![TxOut {
+            value: Amount::from_sat(dest_sats),
+            script_pubkey: ScriptBuf::from_bytes(dest_spk),
+        }],
+    };
+
+    let leaf_hash = Tree::leaf_with_version(leaf_version, leaf_script.clone()).hash();
+    let spend = shorproof::sighash::TaprootSpend {
+        annex_hash: None,
+        script_path: Some((leaf_hash, 0xffff_ffff)),
+    };
+    let hash_type = shorproof::sighash::SIGHASH_ALL as u8;
+    let msg = {
+        let txdata = shorproof::sighash::TxData::new(&tx, spent.clone());
+        shorproof::sighash::taproot_sighash_with_key_version(
+            &tx,
+            0,
+            hash_type,
+            &spend,
+            shorproof::interpreter::P2MR_PQC_KEY_SHRINCS,
+            &txdata,
+        )
+        .ok_or("could not compute the sighash")?
+    };
+
+    // Sign: the state counter is consumed here, once.
+    let key_path = ui.keys_dir.join(format!("{name}.key"));
+    let last = last_counter([sk[64], sk[65]]).unwrap_or(0);
+    let mut signer =
+        Signer::open(sk, key_path.with_extension("state")).map_err(|e| format!("{e:?}"))?;
+    let before = signer.state();
+    let counter = match before {
+        SignerState::Next(n) => Some(n),
+        _ => None,
+    };
+    let mut sig = signer.sign(&msg, b"").map_err(|e| format!("{e:?}"))?;
+    sig.push(hash_type);
+    let sig_bytes = sig.len();
+
+    let cb = tree.control_blocks()?.swap_remove(idx);
+    tx.input[0].witness = bitcoin::Witness::from_slice(&[sig, leaf_script, cb]);
+
+    // shorproof itself must accept what it just built.
+    let flags = flags::MANDATORY | flags::P2MR | flags::SHRINCSNET;
+    shorproof::verify_transaction(&tx, &spent, flags)
+        .map_err(|e| format!("shorproof rejects its own spend: {e}"))?;
+    let raw = bitcoin::consensus::serialize(&tx);
+    Ok(json!({
+        "tx_hex": hexe(&raw),
+        "txid": tx.compute_txid().to_string(),
+        "bytes": raw.len(),
+        "vsize": tx.vsize(),
+        "fee_sats": fee_sats,
+        "sent_sats": dest_sats,
+        "signature_bytes": sig_bytes,
+        "leaf": idx,
+        "counter": counter,
+        "state": state_json(signer.state(), last),
+        "script_pubkey": hexe(&spk),
+        "can_broadcast": ui.node_datadir.is_some(),
+    }))
+}
+
+fn api_broadcast(ui: &Ui, v: &Value) -> Result<Value, String> {
+    let datadir = ui
+        .node_datadir
+        .as_ref()
+        .ok_or("no node configured: start the interface with --node-datadir")?;
+    let tx_hex = str_field(v, "tx_hex")?.trim();
+    if tx_hex.is_empty() || !tx_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("tx_hex: hexadecimal".into());
+    }
+    let txid = node_rpc(datadir, "sendrawtransaction", json!([tx_hex]))?;
+    Ok(json!({ "txid": txid }))
 }
 
 fn rules(v: &Value) -> Result<Config, String> {

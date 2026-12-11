@@ -449,3 +449,112 @@ fn ui_survives_a_closed_stdout() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(ok, "server not answering (exit status: {exited:?})");
 }
+
+#[test]
+fn ui_spend_builds_a_valid_p2mr_spend() {
+    let s = start();
+    let (st, k) = api(&s, "keygen", json!({"name": "spender", "depth": 2}));
+    assert_eq!(st, 200, "{k}");
+    let leaves = json!([
+        {"version": "c2", "kind": "checksig", "data": "key:spender"},
+        {"version": "c2", "kind": "checksig", "data": "02" .to_string() + &"11".repeat(48)},
+    ]);
+    // The address these leaves give, and a destination.
+    let (st, a) = api(
+        &s,
+        "address",
+        json!({"network": "signet", "leaves": leaves}),
+    );
+    assert_eq!(st, 200, "{a}");
+    let spk = a["script_pubkey"].as_str().unwrap().to_string();
+    let (st, d) = api(
+        &s,
+        "address",
+        json!({"network": "signet", "leaves": [
+            {"version": "c2", "kind": "raw", "data": "51"},
+            {"version": "c2", "kind": "raw", "data": "5151"}]}),
+    );
+    assert_eq!(st, 200, "{d}");
+    let dest_addr = d["address"].as_str().unwrap().to_string();
+
+    // Build and sign a spend of 10,000,000 sats received on that address.
+    let (st, r) = api(
+        &s,
+        "spend",
+        json!({"name": "spender", "txid": "ab".repeat(32), "vout": 1,
+               "sats": 10_000_000u64, "dest": dest_addr, "fee_sats": 2000u64,
+               "leaves": leaves}),
+    );
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["sent_sats"], 9_998_000u64);
+    assert_eq!(r["fee_sats"], 2000);
+    assert_eq!(r["script_pubkey"], spk.as_str());
+    assert_eq!(r["counter"], 0); // one stateful counter consumed
+    assert_eq!(r["state"]["next"], 1);
+    assert!(r["signature_bytes"].as_u64().unwrap() > 540);
+    // The interface keeps the state counter moving, as consecutive spends do.
+    let (st, r2) = api(
+        &s,
+        "spend",
+        json!({"name": "spender", "txid": "ab".repeat(32), "vout": 1,
+               "sats": 10_000_000u64, "dest": dest_addr, "fee_sats": 2000u64,
+               "leaves": leaves}),
+    );
+    assert_eq!(st, 200, "{r2}");
+    assert_eq!(r2["counter"], 1);
+    assert_ne!(r2["tx_hex"], r["tx_hex"]);
+
+    // What it built must be accepted by shorproof's own verifier, from the
+    // transaction alone.
+    let flags = shorproof::flags::MANDATORY | shorproof::flags::P2MR | shorproof::flags::SHRINCSNET;
+    let tx: bitcoin::Transaction =
+        bitcoin::consensus::deserialize(&hex::decode(r["tx_hex"].as_str().unwrap()).unwrap())
+            .unwrap();
+    let spent = vec![bitcoin::TxOut {
+        value: bitcoin::Amount::from_sat(10_000_000),
+        script_pubkey: bitcoin::ScriptBuf::from_bytes(hex::decode(&spk).unwrap()),
+    }];
+    assert_eq!(shorproof::verify_transaction(&tx, &spent, flags), Ok(()));
+    assert_eq!(tx.compute_txid().to_string(), r["txid"].as_str().unwrap());
+
+    // Refusals: a key that is not in the tree, an empty leaf list, a fee that
+    // eats the amount, a destination that is not spendable.
+    let (st, e) = api(&s, "keygen", json!({"name": "other", "depth": 2}));
+    assert_eq!(st, 200, "{e}");
+    for (body, want) in [
+        (
+            json!({"name": "other", "txid": "ab".repeat(32), "vout": 0, "sats": 10_000_000u64,
+                "dest": dest_addr, "leaves": leaves}),
+            "not in any 0xc2 leaf",
+        ),
+        (
+            json!({"name": "spender", "txid": "ab".repeat(32), "vout": 0, "sats": 10_000_000u64,
+                "dest": dest_addr, "leaves": []}),
+            "no leaf",
+        ),
+        (
+            json!({"name": "spender", "txid": "ab".repeat(32), "vout": 0, "sats": 100u64,
+                "dest": dest_addr, "fee_sats": 2000u64, "leaves": leaves}),
+            "larger than the amount",
+        ),
+        (
+            json!({"name": "spender", "txid": "ab".repeat(32), "vout": 0, "sats": 10_000_000u64,
+                "dest": "6a00", "leaves": leaves}),
+            "not a spendable script",
+        ),
+        (
+            json!({"name": "spender", "txid": "zz", "vout": 0, "sats": 10_000_000u64,
+                "dest": dest_addr, "leaves": leaves}),
+            "64 hex",
+        ),
+    ] {
+        let (st, e) = api(&s, "spend", body);
+        assert_eq!(st, 422, "{e}");
+        assert!(e["error"].as_str().unwrap().contains(want), "{e}");
+    }
+
+    // Broadcasting needs a node configured.
+    let (st, e) = api(&s, "broadcast", json!({"tx_hex": r["tx_hex"]}));
+    assert_eq!(st, 422, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("--node-datadir"));
+}

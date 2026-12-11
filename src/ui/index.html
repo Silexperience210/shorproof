@@ -45,7 +45,7 @@ button:disabled { opacity: .55; cursor: wait; }
 .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 12px; align-items: start; margin-top: 12px; font-size: 14px; }
 .kv > div:nth-child(odd) { color: var(--muted); font-size: 13px; padding-top: 8px; }
 .copy { display: flex; gap: 8px; align-items: start; } .copy .hex { flex: 1; }
-.result { border-radius: 10px; padding: 14px 16px; margin-top: 14px; font-weight: 600; }
+.result { border-radius: 10px; padding: 14px 16px; margin-top: 14px; font-weight: 600; word-break: break-all; }
 .result.ok { background: var(--ok-bg); color: var(--ok); } .result.bad { background: var(--bad-bg); color: var(--bad); }
 .result small { display: block; font-weight: 400; color: var(--ink); margin-top: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; } .chip { background: var(--chip); border-radius: 99px; padding: 2px 9px; font-size: 12px; font-family: var(--mono); }
@@ -74,6 +74,7 @@ button:disabled { opacity: .55; cursor: wait; }
     <nav>
       <button data-tab="keys" class="on" data-i18n="tab_keys"></button>
       <button data-tab="address" data-i18n="tab_address"></button>
+      <button data-tab="spend" data-i18n="tab_spend"></button>
       <button data-tab="verify" data-i18n="tab_verify"></button>
       <button data-tab="rules" data-i18n="tab_rules"></button>
     </nav>
@@ -127,6 +128,26 @@ button:disabled { opacity: .55; cursor: wait; }
       <button class="ghost" id="ad_add" style="margin-top:10px" data-i18n="add_leaf"></button>
       <div><button class="go" id="ad_go" data-i18n="build"></button></div>
       <div id="ad_out"></div>
+    </div>
+  </section>
+
+  <section id="spend">
+    <div class="card">
+      <h2 data-i18n="sp_t"></h2>
+      <p class="lead" data-i18n="sp_lead"></p>
+      <div class="row">
+        <div><label data-i18n="sp_key"></label><select id="sp_key"></select></div>
+        <div class="narrow"><label data-i18n="sp_fee"></label><input id="sp_fee" type="number" min="0" value="2000"></div>
+      </div>
+      <div class="hint" id="sp_tree"></div>
+      <div class="row">
+        <div><label data-i18n="sp_txid"></label><input id="sp_txid" spellcheck="false" placeholder="64 caractères hex"></div>
+        <div class="narrow"><label data-i18n="sp_vout"></label><input id="sp_vout" type="number" min="0" value="0"></div>
+      </div>
+      <label data-i18n="sp_sats"></label><input id="sp_sats" type="number" min="1" placeholder="10000000">
+      <label data-i18n="sp_dest"></label><input id="sp_dest" spellcheck="false" placeholder="tb1z… (adresse P2MR)">
+      <button class="go" id="sp_go" data-i18n="sp_build"></button>
+      <div id="sp_out"></div>
     </div>
   </section>
 
@@ -207,6 +228,13 @@ const T = {
     in_p2mr: (leaf, d) => `P2MR, leaf ${leaf}, tree depth ${d}`, in_p2tr: "P2TR (key path exposed to Shor)", in_other: "other",
     single_leaf: "Single-leaf tree: SHRINCSnet (BIP 360 0.12) treats it as anyone-can-spend. Add a second leaf for SHRINCSnet.",
     c0_signet: n => `${n} c0 leaf${n > 1 ? "s" : ""}: SHRINCSnet only executes c2 and c4 leaves, so on SHRINCSnet anyone can spend through a c0 leaf. Use c2 (or c4) leaves there.`,
+    tab_spend: "Spend", sp_t: "Spend a P2MR output", sp_lead: "Builds and signs a spend of one output with the key of your choice, using the leaves of the Address tab. The signature consumes one stateful counter. shorproof checks the result before showing it.",
+    sp_key: "Key that signs", sp_fee: "Fee (sat)", sp_txid: "Transaction received", sp_vout: "Output",
+    sp_sats: "Amount received (sat)", sp_dest: "Destination (address or scriptPubKey hex)",
+    sp_build: "Build and sign", sp_broadcast: "Send to the network", sp_no_node: "No node configured: copy the raw transaction and send it yourself (start the interface with --node-datadir to send it from here).",
+    sp_tree: n => `Tree of the Address tab: ${n} leaf${n > 1 ? "s" : ""}. The output spent must pay the address shown there.`,
+    sp_no_tree: "The Address tab has no leaf yet: build the address first.",
+    sp_sent: "Signed", sp_ok: "Broadcast, transaction",
     no_leaves: "No leaf yet. Add one, or press “Use in an address” on a key in the Keys tab. SHRINCSnet needs at least two.",
     err_no_leaves: "Add at least one leaf.",
     err_empty: n => `Leaf ${n}: the field is empty. Enter a public key in hex, or key:name for one of your keys (or remove the leaf with ✕).`,
@@ -248,6 +276,13 @@ const T = {
     in_p2mr: (leaf, d) => `P2MR, feuille ${leaf}, profondeur ${d}`, in_p2tr: "P2TR (chemin de clé exposé à Shor)", in_other: "autre",
     single_leaf: "Arbre à une seule feuille : SHRINCSnet (BIP 360 0.12) le considère comme dépensable par n'importe qui. Ajoute une deuxième feuille pour SHRINCSnet.",
     c0_signet: n => `${n} feuille${n > 1 ? "s" : ""} c0 : SHRINCSnet n'exécute que les feuilles c2 et c4, donc sur SHRINCSnet n'importe qui peut dépenser par une feuille c0. Utilise des feuilles c2 (ou c4).`,
+    tab_spend: "Dépenser", sp_t: "Dépenser une sortie P2MR", sp_lead: "Construit et signe la dépense d'une sortie avec la clé de ton choix, en reprenant les feuilles de l'onglet Adresse. La signature consomme un compteur à état. shorproof vérifie le résultat avant de l'afficher.",
+    sp_key: "Clé qui signe", sp_fee: "Frais (sat)", sp_txid: "Transaction reçue", sp_vout: "Sortie",
+    sp_sats: "Montant reçu (sat)", sp_dest: "Destination (adresse ou scriptPubKey hex)",
+    sp_build: "Construire et signer", sp_broadcast: "Envoyer au réseau", sp_no_node: "Aucun nœud configuré : copie la transaction brute et envoie-la toi-même (démarre l'interface avec --node-datadir pour l'envoyer d'ici).",
+    sp_tree: n => `Arbre de l'onglet Adresse : ${n} feuille${n > 1 ? "s" : ""}. La sortie dépensée doit payer l'adresse affichée là-bas.`,
+    sp_no_tree: "L'onglet Adresse n'a pas encore de feuille : construis l'adresse d'abord.",
+    sp_sent: "Signée", sp_ok: "Diffusée, transaction",
     no_leaves: "Aucune feuille pour l'instant. Ajoutes-en une, ou appuie sur « Utiliser dans une adresse » sur une clé de l'onglet Clés. SHRINCSnet en demande au moins deux.",
     err_no_leaves: "Ajoute au moins une feuille.",
     err_empty: n => `Feuille ${n} : le champ est vide. Saisis une clé publique en hex, ou key:nom pour une de tes clés (ou retire la feuille avec ✕).`,
@@ -304,12 +339,13 @@ function applyLang() {
   document.documentElement.lang = lang;
   document.querySelectorAll("[data-i18n]").forEach(el => el.textContent = t(el.dataset.i18n));
   document.querySelectorAll(".lang button").forEach(b => b.classList.toggle("on", b.dataset.lang === lang));
-  kgHint(); renderKeys(); renderPresets(); renderLeaves();
+  kgHint(); renderKeys(); renderPresets(); renderLeaves(); renderSpendKey();
 }
 document.querySelectorAll(".lang button").forEach(b => b.onclick = () => { lang = b.dataset.lang; try { localStorage.setItem("shorproof_lang", lang); } catch (_) {} applyLang(); });
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
   document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
+  if (b.dataset.tab === "spend") renderSpendKey();
 });
 
 // ---- Keys
@@ -368,6 +404,7 @@ $("leaves").addEventListener("input", e => { const el = e.target; if (el.dataset
 $("leaves").addEventListener("change", e => { const el = e.target; if (el.dataset.li !== undefined) { leaves[+el.dataset.li][el.dataset.f] = el.value; if (el.dataset.f === "kind") renderLeaves(); } });
 $("leaves").addEventListener("click", e => { const b = e.target.closest("[data-rm]"); if (b) { leaves.splice(+b.dataset.rm, 1); renderLeaves(); } });
 $("ad_add").onclick = () => { leaves.push({ version: "c2", kind: "checksig", data: "" }); renderLeaves(); };
+
 $("ad_go").onclick = () => busy($("ad_go"), $("ad_out"), async () => {
   if (leaves.length === 0) throw new Error(t("err_no_leaves"));
   const empty = leaves.findIndex(l => !l.data.trim());
@@ -378,6 +415,38 @@ $("ad_go").onclick = () => busy($("ad_go"), $("ad_out"), async () => {
     ${r.leaves.map(l => `<div>${esc(l.version)}</div><div><div class="hint">script</div>${copyBox(l.script)}<div class="hint">control block</div>${copyBox(l.control_block)}</div>`).join("")}</div>
     ${r.single_leaf ? `<div class="result bad" style="font-weight:400">${t("note")} : ${esc(t("single_leaf"))}</div>` : ""}
     ${net === "signet" && r.c0_leaves > 0 ? `<div class="result bad" style="font-weight:400" id="ad_c0">${t("note")} : ${esc(t("c0_signet", r.c0_leaves))}</div>` : ""}`;
+});
+
+// ---- Spend
+function renderSpendKey() {
+  const sel = $("sp_key"), cur = sel.value;
+  sel.innerHTML = info.keys.map(k => `<option>${esc(k.name)}</option>`).join("");
+  if (cur) sel.value = cur;
+  $("sp_tree").textContent = leaves.filter(l => l.data.trim()).length
+    ? t("sp_tree", leaves.filter(l => l.data.trim()).length) : t("sp_no_tree");
+}
+let last_tx = null;
+$("sp_go").onclick = () => busy($("sp_go"), $("sp_out"), async () => {
+  const used = leaves.filter(l => l.data.trim());
+  if (!used.length) throw new Error(t("sp_no_tree"));
+  const r = await api("spend", {
+    name: $("sp_key").value, txid: $("sp_txid").value.trim(), vout: +$("sp_vout").value,
+    sats: +$("sp_sats").value, dest: $("sp_dest").value.trim(),
+    fee_sats: +$("sp_fee").value, leaves: used,
+  });
+  last_tx = r.tx_hex;
+  $("sp_out").innerHTML = `<div class="result ok">${t("sp_sent")}<small>${r.bytes} octets · ${r.fee_sats} sat de frais · signature ${r.signature_bytes} octets · feuille ${r.leaf}${r.counter === null ? "" : " · compteur " + r.counter}</small></div>
+    <div class="kv"><div>transaction</div><div>${copyBox(r.txid)}</div>
+    <div>scriptPubKey dépensé</div><div>${copyBox(r.script_pubkey)}</div>
+    <div>Transaction brute</div><div>${copyBox(r.tx_hex)}</div></div>
+    <div id="sp_bc_box">${r.can_broadcast ? `<button class="go" id="sp_bc">${t("sp_broadcast")}</button><div id="sp_bc_out"></div>` : `<div class="hint">${esc(t("sp_no_node"))}</div>`}</div>`;
+  const b = $("sp_bc");
+  if (b) b.onclick = () => busy(b, $("sp_bc_out"), async () => {
+    const bc = await api("broadcast", { tx_hex: last_tx });
+    $("sp_bc_box").innerHTML = `<div class="result ok">${t("sp_ok")} : ${esc(bc.txid)}</div>`;
+    await refresh();
+  });
+  await refresh();
 });
 
 // ---- Rules / presets
