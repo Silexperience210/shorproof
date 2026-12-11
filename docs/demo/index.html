@@ -180,7 +180,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 </style>
 <section class="band redband"><div class="in">
   <h2 data-k="f_h">Checked against the real test network, not just its own tests</h2>
-  <p data-k="f_p">SHRINCSnet is a public signet where this design has been running since December 2026, with wallets already signing on it. Shorproof re-validates its blocks offline and agrees with its node.</p>
+  <p data-k="f_p">SHRINCSnet is a public signet where this design has been running since December 2026, with wallets already signing on it. Shorproof validates its whole chain, as a node does, and agrees with it.</p>
   <div class="figs" id="figs"></div>
   <div class="foot"><p style="margin:0;font-weight:600" data-k="warn">Experimental, unreviewed code: test networks only, never real funds.</p><a href="https://github.com/Silexperience210/shorproof" data-k="gh2">github.com/Silexperience210/shorproof</a></div>
 </div></section>
@@ -206,7 +206,7 @@ const FR = {
   h_p: "Les clés SHRINCSnet peuvent combiner plusieurs schémas. La signature est faite de morceaux, du plus faible au plus fort ; chaque morceau signe le message plus tous les morceaux précédents, donc aucun ne peut être remplacé ou retiré. Fais comme si certains schémas étaient cassés et regarde quelles clés verraient une signature falsifiée une fois la clé connue : une clé Taproot est connue dès le premier jour, une clé de feuille P2MR seulement quand ses fonds sont dépensés.",
   b_secp: "secp256k1 est cassé (ordinateur quantique)", b_p521: "P-521 est cassé (ordinateur quantique)", b_shr: "SHA-256 / SHRINCS est cassé (faille imprévue)",
   f_h: "Vérifié sur le vrai réseau de test, pas seulement sur ses propres tests",
-  f_p: "SHRINCSnet est un signet public où ce design tourne depuis décembre 2026, avec des wallets qui y signent déjà. Shorproof revalide ses blocs hors ligne et donne les mêmes résultats que son nœud.",
+  f_p: "SHRINCSnet est un signet public où ce design tourne depuis décembre 2026, avec des wallets qui y signent déjà. Shorproof valide toute sa chaîne, comme un nœud, et donne les mêmes résultats.",
   warn: "Code expérimental, non relu : réseaux de test uniquement, jamais de vrais fonds.",
 };
 const EN = {};
@@ -326,7 +326,7 @@ function hyb() {
 
 // --- Figures (all from shorproof's own test runs; see the repository README)
 const FIGS = [
-  { v: "771", en: "transactions mined on SHRINCSnet re-validated, 0 rejected", fr: "transactions minées sur SHRINCSnet revalidées, 0 refusée" },
+  { v: "1,768", en: "SHRINCSnet blocks validated from genesis by shorproof node: all valid, 462,892 inputs", fr: "blocs SHRINCSnet validés depuis la genèse par shorproof node : tous valides, 462 892 entrées" },
   { v: "769/769", en: "copies with one signature byte changed, all rejected", fr: "copies avec un octet de signature modifié, toutes refusées" },
   { v: "265/265", en: "SHRINCSnet test vectors agree (SHRINCS, P-521, spends, hybrids)", fr: "vecteurs de test SHRINCSnet en accord (SHRINCS, P-521, dépenses, hybrides)" },
   { v: "8 M", en: "cases compared with Bitcoin Core's interpreter, 0 mismatches", fr: "cas comparés à l'interpréteur de Bitcoin Core, 0 divergence" },
