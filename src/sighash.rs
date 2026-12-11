@@ -208,13 +208,15 @@ pub fn legacy_sighash(
         tx.output.len()
     };
     write_compact_size(&mut s, n_outputs as u64);
-    for k in 0..n_outputs {
+    // SIGHASH_SINGLE with n_in >= outputs returned the "one" hash above.
+    debug_assert!(n_outputs <= tx.output.len());
+    for (k, out) in tx.output.iter().take(n_outputs).enumerate() {
         if single && k != n_in {
             // CTxOut() : nValue = -1, empty script.
             s.extend_from_slice(&(-1i64).to_le_bytes());
             write_compact_size(&mut s, 0);
         } else {
-            ser_txout(&mut s, &tx.output[k]);
+            ser_txout(&mut s, out);
         }
     }
     s.extend_from_slice(&tx.lock_time.to_consensus_u32().to_le_bytes());
