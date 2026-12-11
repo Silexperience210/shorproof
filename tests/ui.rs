@@ -400,3 +400,41 @@ fn ui_address_names_the_bad_leaf_and_counts_c0_leaves() {
         assert_eq!(r["single_leaf"], false);
     }
 }
+
+#[test]
+fn ui_survives_a_closed_stdout() {
+    // `shorproof ui | head -1`, or a reader that stops after the link: the
+    // server must keep running when its start-up messages cannot be written.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dir = std::env::temp_dir().join(format!("shorproof-ui-closed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_shorproof"))
+        .args(["ui", "--listen", &format!("127.0.0.1:{port}"), "--data-dir"])
+        .arg(&dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take()); // nobody reads stdout from now on
+    let mut ok = false;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Ok(mut c) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+            let mut r = String::new();
+            if c.read_to_string(&mut r).is_ok() && r.starts_with("HTTP/1.1 200") {
+                ok = true;
+                break;
+            }
+        }
+    }
+    let exited = child.try_wait().unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "server not answering (exit status: {exited:?})");
+}

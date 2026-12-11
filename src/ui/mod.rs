@@ -191,21 +191,33 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
         },
         keys_dir,
     });
+    // Start-up messages ignore write errors: println! panics when nobody reads
+    // stdout any more (`shorproof ui | head -1`, a test that read the link,
+    // a closed log pipe), which would kill the server it is announcing.
     if !addr.ip().is_loopback() {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "WARNING: listening on {addr}, reachable from other machines. Anyone with the URL below controls your test keys."
         );
     }
-    match &token_file {
+    let link = match &token_file {
         // A service's stdout ends up in a log: show the token only to a person.
         Some(p) if !std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
-            println!("Shorproof UI: http://{addr}/?t=<token in {}>", p.display())
+            format!("http://{addr}/?t=<token in {}>", p.display())
         }
-        _ => println!("Shorproof UI: http://{addr}/?t={}", ui.token),
-    }
-    println!("Keys folder: {}", ui.keys_dir.display());
-    println!("Open the link above in your browser. Ctrl+C to stop. TEST NETWORKS ONLY.");
-    let _ = std::io::stdout().flush();
+        _ => format!("http://{addr}/?t={}", ui.token),
+    };
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "Shorproof UI: {link}")
+        .and_then(|_| writeln!(out, "Keys folder: {}", ui.keys_dir.display()))
+        .and_then(|_| {
+            writeln!(
+                out,
+                "Open the link above in your browser. Ctrl+C to stop. TEST NETWORKS ONLY."
+            )
+        })
+        .and_then(|_| out.flush());
+    drop(out);
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let ui = Arc::clone(&ui);
