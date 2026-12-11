@@ -78,6 +78,18 @@ P-521 Schnorr follows SHRINCSnet's spec: BIP-340 carried over, with 66-byte
 keys, 132-byte signatures and SHA-512 tagged hashes. It is built on
 RustCrypto's `p521` crate (`src/p521.rs`).
 
+**Validation cost.** SHRINCSnet charges 50 budget units per signature, as
+BIP 342 does, for every scheme, and its doc notes that the rule ignores the
+difference. Measured here (`examples/shrincs_bench.rs`, one core):
+
+* P-521 Schnorr: 1.6 ms per check with RustCrypto, about 42× a secp256k1
+  Schnorr check. SHRINCSnet's C++ takes 0.9 ms.
+* SHRINCS: 0.02 ms (stateful) to 0.11 ms (stateless).
+
+At 50 units per check, a block can hold roughly 80,000 checks. That is
+70–130 s of single-core CPU if they are P-521, against about 3 s for
+secp256k1. Per-scheme costs, as in CHECKSIGMUX, would close that gap.
+
 Where the dialects differ:
 
 * **Single-leaf trees.** SHRINCSnet follows BIP 360 0.12: they are
