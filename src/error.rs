@@ -65,6 +65,18 @@ pub enum ScriptError {
     MuxSigHashtype,
     /// CHECKSIGMUX: a signature for a defined scheme flag did not verify.
     MuxSig,
+    /// SHRINCSnet: a PQC key of a known type (0x01/0x03/0x07) with the wrong size.
+    P2mrPubkeySize,
+    /// SHRINCSnet: signature size impossible for the type of the public key.
+    P2mrSigSize,
+    /// SHRINCSnet: the secp256k1 part of a hybrid signature is invalid.
+    P2mrSecp256k1Sig,
+    /// SHRINCSnet: the P-521 Schnorr signature is invalid.
+    P521Sig,
+    /// SHRINCSnet: the SHRINCS signature is invalid.
+    ShrincsSig,
+    /// SHRINCSnet: spend through leaf 0xc4 after the Tripwire tripped.
+    P2mrEccDisabled,
 }
 
 impl ScriptError {
@@ -130,6 +142,12 @@ impl ScriptError {
             P2mrInvalidControlByte => "P2MR_INVALID_CONTROL_BYTE",
             MuxSigHashtype => "MUX_SIG_HASHTYPE",
             MuxSig => "MUX_SIG",
+            P2mrPubkeySize => "P2MR_PUBKEY_SIZE",
+            P2mrSigSize => "P2MR_SIG_SIZE",
+            P2mrSecp256k1Sig => "P2MR_SECP256K1_SIG",
+            P521Sig => "P521_SIG",
+            ShrincsSig => "SHRINCS_SIG",
+            P2mrEccDisabled => "P2MR_ECC_DISABLED",
         }
     }
 
@@ -199,6 +217,12 @@ const ALL: &[ScriptError] = {
         P2mrInvalidControlByte,
         MuxSigHashtype,
         MuxSig,
+        P2mrPubkeySize,
+        P2mrSigSize,
+        P2mrSecp256k1Sig,
+        P521Sig,
+        ShrincsSig,
+        P2mrEccDisabled,
     ]
 };
 

@@ -41,9 +41,15 @@ pub struct Forks {
     #[serde(default)]
     pub checksigmux: bool,
     /// SHRINCS post-quantum signatures as a CHECKSIGMUX scheme.
-    /// Experimental flag byte and cost. Requires `checksigmux`.
+    /// Experimental cost. Requires `checksigmux`.
     #[serde(default)]
     pub shrincs: bool,
+    /// P2MR as run by SHRINCSnet (Delving "Design for a Bitcoin cryptography
+    /// upgrade" prototype): PQC leaf 0xc2 (SHRINCS, SHRINCS+P-521,
+    /// SHRINCS+P-521+secp256k1), ECC leaf 0xc4 (P-521), Tripwire flag.
+    /// Requires `bip360`; cannot be combined with `checksigmux`.
+    #[serde(default)]
+    pub shrincsnet: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -59,6 +65,8 @@ pub struct Activation {
     pub checksigmux: u32,
     #[serde(default)]
     pub shrincs: u32,
+    #[serde(default)]
+    pub shrincsnet: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -87,6 +95,12 @@ impl Config {
         if f.shrincs && (!f.checksigmux || a.shrincs < a.checksigmux) {
             return Err("shrincs requires checksigmux, activated no later".into());
         }
+        if f.shrincsnet && (!f.bip360 || a.shrincsnet < a.bip360) {
+            return Err("shrincsnet requires bip360, activated no later".into());
+        }
+        if f.shrincsnet && f.checksigmux {
+            return Err("shrincsnet and checksigmux define leaf 0xc2 differently: pick one".into());
+        }
         Ok(())
     }
 
@@ -114,6 +128,9 @@ impl Config {
         }
         if self.forks.shrincs && height >= self.activation.shrincs {
             f |= flags::MUX_SHRINCS;
+        }
+        if self.forks.shrincsnet && height >= self.activation.shrincsnet {
+            f |= flags::SHRINCSNET;
         }
         f
     }

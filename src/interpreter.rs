@@ -41,12 +41,10 @@ pub const TAPROOT_LEAF_CHECKSIGMUX: u8 = 0xc2;
 pub const MAX_CHECKSIGMUX_ELEMENT_SIZE: usize = 6000;
 /// CHECKSIGMUX scheme flag for BIP-340 Schnorr (draft "Multi-Scheme Flag 0x02").
 pub const MUX_FLAG_SCHNORR: u8 = 0x02;
-/// CHECKSIGMUX scheme flag used here for SHRINCS.
-///
-/// **EXPERIMENTAL.** No BIP assigns a flag to SHRINCS yet. 0x53 (`'S'`) is a
-/// placeholder chosen by this implementation and will follow the BIP once
-/// one exists. Never use it with real funds.
-pub const MUX_FLAG_SHRINCS: u8 = 0x53;
+/// CHECKSIGMUX scheme flag used here for SHRINCS: 0x01, the value that
+/// implementations of the CHECKSIGMUX draft use (per SHRINCSnet's notes) and
+/// the SHRINCS bit of SHRINCSnet's key types. No BIP assigns it yet.
+pub const MUX_FLAG_SHRINCS: u8 = 0x01;
 /// Sigops cost of a Schnorr check under CHECKSIGMUX (same as leaf 0xc0).
 pub const MUX_COST_SCHNORR: i64 = 50;
 /// **Experimental** sigops cost of a stateless SHRINCS signature.
@@ -73,17 +71,27 @@ pub enum SigVersion {
     Tapscript,
     /// Leaf version 0xc2 (CHECKSIGMUX): BIP-342 rules with multiplexed sigops.
     Checksigmux,
+    /// SHRINCSnet leaf 0xc2: post-quantum keys (SHRINCS and hybrids).
+    P2mrPqc,
+    /// SHRINCSnet leaf 0xc4: P-521 keys (and P-521+secp256k1 hybrids).
+    P2mrEcc,
 }
 
 impl SigVersion {
     /// BIP-342 execution rules (no script size or opcode limit, MINIMALIF,
     /// CHECKSIGADD, no CHECKMULTISIG, sigops budget).
     fn is_tapscript_like(self) -> bool {
-        matches!(self, SigVersion::Tapscript | SigVersion::Checksigmux)
+        matches!(
+            self,
+            SigVersion::Tapscript
+                | SigVersion::Checksigmux
+                | SigVersion::P2mrPqc
+                | SigVersion::P2mrEcc
+        )
     }
 
     fn max_element_size(self) -> usize {
-        if self == SigVersion::Checksigmux {
+        if matches!(self, SigVersion::Checksigmux | SigVersion::P2mrPqc) {
             MAX_CHECKSIGMUX_ELEMENT_SIZE
         } else {
             MAX_SCRIPT_ELEMENT_SIZE
@@ -518,6 +526,173 @@ fn eval_checksig_tapscript(
         }
     } else if flags & flags::DISCOURAGE_UPGRADABLE_PUBKEYTYPE != 0 {
         return Err(ScriptError::DiscourageUpgradablePubkeyType);
+    }
+    Ok(success)
+}
+
+// ---------------------------------------------------------------------------
+// SHRINCSnet dialect (shrincsnet/bitcoin-dev @ d8b7845, doc/p2mr-pqc.md)
+// ---------------------------------------------------------------------------
+
+/// SHRINCSnet ECC leaf version (P-521 keys).
+pub const P2MR_LEAF_ECC: u8 = 0xc4;
+/// SHRINCSnet PQC key types: a bitmask of 0x01 SHRINCS, 0x02 P-521, 0x04 secp256k1.
+pub const P2MR_PQC_KEY_SHRINCS: u8 = 0x01;
+pub const P2MR_PQC_KEY_HYBRID: u8 = 0x03;
+pub const P2MR_PQC_KEY_HYBRID_SECP256K1: u8 = 0x07;
+/// `key_version` of a 98-byte (P-521 + secp256k1) key in the ECC leaf.
+pub const P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1: u8 = 0x06;
+
+enum KeyType {
+    Known,
+    Malformed,
+    Unknown,
+}
+
+fn p2mr_key_type(sigversion: SigVersion, pubkey: &[u8]) -> KeyType {
+    if sigversion == SigVersion::P2mrEcc {
+        // As in BIP 342, the size of a key is its type.
+        return if pubkey.len() == 66 || pubkey.len() == 98 {
+            KeyType::Known
+        } else {
+            KeyType::Unknown
+        };
+    }
+    let expected = match pubkey[0] {
+        P2MR_PQC_KEY_SHRINCS => 1 + 48,
+        P2MR_PQC_KEY_HYBRID => 1 + 48 + 66,
+        P2MR_PQC_KEY_HYBRID_SECP256K1 => 1 + 48 + 66 + 32,
+        _ => return KeyType::Unknown,
+    };
+    if pubkey.len() == expected {
+        KeyType::Known
+    } else {
+        KeyType::Malformed
+    }
+}
+
+fn is_shrincs_signature_size(n: usize) -> bool {
+    n == crate::shrincs::SHRINCS_SL_SIGNATURE_SIZE
+        || (crate::shrincs::SHRINCS_SF_SIGNATURE_SIZE_MIN
+            ..=crate::shrincs::SHRINCS_SF_SIGNATURE_SIZE_MAX)
+            .contains(&n)
+}
+
+/// SHRINCSnet `CheckP2MRSignature`: a hybrid signature is the parts of the
+/// key's schemes, weakest first (secp256k1, P-521, SHRINCS), each signing the
+/// signature message followed by every signature byte before it.
+fn check_p2mr_signature(
+    sig: &[u8],
+    pubkey: &[u8],
+    sigversion: SigVersion,
+    execdata: &ExecData,
+    checker: &Checker,
+) -> Result<(), ScriptError> {
+    let (mut shrincs_pk, mut p521_pk, mut secp_pk): (&[u8], &[u8], &[u8]) = (&[], &[], &[]);
+    let key_version;
+    let mut hash_type = sighash::SIGHASH_DEFAULT;
+    let mut sig = sig;
+    if sigversion == SigVersion::P2mrEcc {
+        let hybrid = pubkey.len() == 98;
+        p521_pk = &pubkey[..66];
+        if hybrid {
+            secp_pk = &pubkey[66..];
+        }
+        key_version = if hybrid {
+            P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1
+        } else {
+            0
+        };
+        let size = if hybrid { 64 } else { 0 } + crate::p521::SIGNATURE_SIZE;
+        if sig.len() != size && sig.len() != size + 1 {
+            return Err(ScriptError::P2mrSigSize);
+        }
+        if sig.len() == size + 1 {
+            hash_type = sig[size];
+            sig = &sig[..size];
+            if hash_type == sighash::SIGHASH_DEFAULT {
+                return Err(ScriptError::SchnorrSigHashtype);
+            }
+        }
+    } else {
+        key_version = pubkey[0];
+        shrincs_pk = &pubkey[1..49];
+        if key_version & 0x02 != 0 {
+            p521_pk = &pubkey[49..115];
+        }
+        if key_version & 0x04 != 0 {
+            secp_pk = &pubkey[115..147];
+        }
+        // The hash type is not optional: signature sizes vary.
+        let Some((&ht, rest)) = sig.split_last() else {
+            return Err(ScriptError::P2mrSigSize);
+        };
+        hash_type = ht;
+        sig = rest;
+        if hash_type == sighash::SIGHASH_DEFAULT {
+            return Err(ScriptError::SchnorrSigHashtype);
+        }
+        let ecc =
+            if secp_pk.is_empty() { 0 } else { 64 } + if p521_pk.is_empty() { 0 } else { 132 };
+        if sig.len() < ecc || !is_shrincs_signature_size(sig.len() - ecc) {
+            return Err(ScriptError::P2mrSigSize);
+        }
+    }
+    let msg = checker
+        .mux_sighash(hash_type, key_version, execdata)
+        .ok_or(ScriptError::SchnorrSigHashtype)?;
+    let secp_sig = &sig[..if secp_pk.is_empty() { 0 } else { 64 }];
+    let p521_sig = &sig[secp_sig.len()..secp_sig.len() + if p521_pk.is_empty() { 0 } else { 132 }];
+    let shrincs_sig = &sig[secp_sig.len() + p521_sig.len()..];
+    if !secp_pk.is_empty() && !verify_schnorr(secp_sig, secp_pk, &msg) {
+        return Err(ScriptError::P2mrSecp256k1Sig);
+    }
+    let mut m = msg.to_vec();
+    if !p521_pk.is_empty() {
+        m.extend_from_slice(secp_sig);
+        if !crate::p521::verify(p521_sig, p521_pk, &m) {
+            return Err(ScriptError::P521Sig);
+        }
+    }
+    if !shrincs_pk.is_empty() {
+        m.extend_from_slice(p521_sig);
+        if !crate::shrincs::verify(&m, shrincs_sig, b"", shrincs_pk) {
+            return Err(ScriptError::ShrincsSig);
+        }
+    }
+    Ok(())
+}
+
+/// SHRINCSnet `EvalChecksigP2MR`: BIP-342's sequence (50 units per non-empty
+/// signature, debited first), except that a known key type with the wrong
+/// size fails even with an empty signature.
+fn eval_checksig_p2mr(
+    sig: &[u8],
+    pubkey: &[u8],
+    execdata: &mut ExecData,
+    flags: Flags,
+    checker: &Checker,
+    sigversion: SigVersion,
+) -> Result<bool, ScriptError> {
+    let success = !sig.is_empty();
+    if success {
+        consume_validation_weight(execdata)?;
+    }
+    if pubkey.is_empty() {
+        return Err(ScriptError::PubkeyType);
+    }
+    match p2mr_key_type(sigversion, pubkey) {
+        KeyType::Known => {
+            if success {
+                check_p2mr_signature(sig, pubkey, sigversion, execdata, checker)?;
+            }
+        }
+        KeyType::Malformed => return Err(ScriptError::P2mrPubkeySize),
+        KeyType::Unknown => {
+            if flags & flags::DISCOURAGE_UPGRADABLE_PUBKEYTYPE != 0 {
+                return Err(ScriptError::DiscourageUpgradablePubkeyType);
+            }
+        }
     }
     Ok(success)
 }
@@ -1097,6 +1272,9 @@ pub fn eval_script(
                         SigVersion::Checksigmux => {
                             eval_checksig_mux(&sig, &pubkey, execdata, flags, checker)?
                         }
+                        SigVersion::P2mrPqc | SigVersion::P2mrEcc => {
+                            eval_checksig_p2mr(&sig, &pubkey, execdata, flags, checker, sigversion)?
+                        }
                         _ => eval_checksig_pre_tapscript(
                             &sig,
                             &pubkey,
@@ -1128,6 +1306,8 @@ pub fn eval_script(
                     let pubkey = top(stack, 1).clone();
                     let success = if sigversion == SigVersion::Checksigmux {
                         eval_checksig_mux(&sig, &pubkey, execdata, flags, checker)?
+                    } else if matches!(sigversion, SigVersion::P2mrPqc | SigVersion::P2mrEcc) {
+                        eval_checksig_p2mr(&sig, &pubkey, execdata, flags, checker, sigversion)?
                     } else {
                         eval_checksig_tapscript(&sig, &pubkey, execdata, flags, checker)?
                     };
@@ -1243,7 +1423,7 @@ pub fn eval_script(
                     // pre-scan already decided the spend.)
                     // Leaf 0xc2 never gets here: there 0xcc stays OP_SUCCESS204
                     // (BIP-348 only defines it for leaf 0xc0).
-                    if pre_tapscript || sigversion == SigVersion::Checksigmux {
+                    if pre_tapscript || sigversion != SigVersion::Tapscript {
                         return Err(ScriptError::BadOpcode);
                     }
                     // <sig> <msg> <pubkey>
@@ -1484,6 +1664,35 @@ fn verify_p2mr(
         return Err(ScriptError::WitnessProgramMismatch);
     }
     execdata.tapleaf_hash = Some(leaf_hash);
+    if flags & flags::SHRINCSNET != 0 {
+        // SHRINCSnet rules (BIP 360 0.12): a tree of a single leaf is not
+        // executed; only leaf versions 0xc2 and 0xc4 are defined.
+        if control.len() == 1 {
+            if flags & flags::DISCOURAGE_UPGRADABLE_TAPROOT_VERSION != 0 {
+                return Err(ScriptError::DiscourageUpgradableTaprootVersion);
+            }
+            return Ok(());
+        }
+        let sigversion = match leaf_version {
+            TAPROOT_LEAF_CHECKSIGMUX => Some(SigVersion::P2mrPqc),
+            P2MR_LEAF_ECC => {
+                if flags & flags::P2MR_ECC_DISABLED != 0 {
+                    return Err(ScriptError::P2mrEccDisabled);
+                }
+                Some(SigVersion::P2mrEcc)
+            }
+            _ => None,
+        };
+        if let Some(sigversion) = sigversion {
+            execdata.validation_weight_left =
+                Some(witness_stack_serialized_size(witness) as i64 + VALIDATION_WEIGHT_OFFSET);
+            return execute_witness_script(stack, script, flags, sigversion, checker, execdata);
+        }
+        if flags & flags::DISCOURAGE_UPGRADABLE_TAPROOT_VERSION != 0 {
+            return Err(ScriptError::DiscourageUpgradableTaprootVersion);
+        }
+        return Ok(());
+    }
     let sigversion = match leaf_version {
         TAPROOT_LEAF_TAPSCRIPT => Some(SigVersion::Tapscript),
         TAPROOT_LEAF_CHECKSIGMUX if flags & flags::CHECKSIGMUX != 0 => {

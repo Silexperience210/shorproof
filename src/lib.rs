@@ -34,6 +34,7 @@ pub mod forks;
 pub mod interpreter;
 pub mod opcodes;
 pub mod p2mr;
+pub mod p521;
 pub mod script;
 pub mod shrincs;
 pub mod shrincs_signer;

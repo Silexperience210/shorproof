@@ -10,6 +10,7 @@ proposals:
 | `bip360` | **P2MR** outputs: witness v2, script tree, **no key path**, so no public key sits in the UTXO set waiting for Shor's algorithm | [BIP-360](https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki) |
 | `checksigmux` | **Leaf version 0xc2** in P2MR: each public key starts with a *scheme flag byte*; flag `0x02` = BIP-340 Schnorr | pqc-workgroup drafts "CHECKSIG Multiplexer" and "Multi-Scheme Flag 0x02" |
 | `shrincs` | **SHRINCS** post-quantum signatures (hash-based, SHA-256 only) as a 0xc2 scheme | [SHRINCS draft BIP](https://github.com/SHRINCS/shrincs-bip) — flag byte and cost are **experimental** (see below) |
+| `shrincsnet` | **The SHRINCSnet dialect** of the Delving ["Design for a Bitcoin cryptography upgrade"](https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338) (Poinsot, Wuille et al.), as run on the public [SHRINCSnet](https://shrincsnet.com) signet. PQC leaf 0xc2 has SHRINCS, SHRINCS+P-521 and SHRINCS+P-521+secp256k1 keys. ECC leaf 0xc4 has **P-521 Schnorr** keys. The **Tripwire** can switch the ECC leaf off | [shrincsnet/bitcoin-dev `doc/p2mr-pqc.md`](https://github.com/shrincsnet/bitcoin-dev/blob/26-12-08-p2mr-shrincs-p521/doc/p2mr-pqc.md) |
 | `bip119` | `OP_CHECKTEMPLATEVERIFY` | [BIP-119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki) |
 | `bip348` | `OP_CHECKSIGFROMSTACK` (tapscript 0xc0) | [BIP-348](https://github.com/bitcoin/bips/blob/master/bip-0348.md) |
 
@@ -30,10 +31,10 @@ Bitcoin Core.
 One P2MR output, several leaves, nothing exposed until spend:
 
 ```
-leaf 0xc2:  <0x53‖SHRINCS key> OP_CHECKSIG                                   post-quantum only
-leaf 0xc2:  <0x02‖Schnorr key> OP_CHECKSIGVERIFY <0x53‖SHRINCS key> OP_CHECKSIG   hybrid: both required
-leaf 0xc2:  <0x02‖Schnorr> OP_CHECKSIG <0x53‖SHRINCS> OP_CHECKSIGADD 1 OP_NUMEQUAL   either one
-leaf 0xc2:  <template> OP_CTV OP_DROP <0x53‖SHRINCS key> OP_CHECKSIG           covenant + PQ key
+leaf 0xc2:  <0x01‖SHRINCS key> OP_CHECKSIG                                   post-quantum only
+leaf 0xc2:  <0x02‖Schnorr key> OP_CHECKSIGVERIFY <0x01‖SHRINCS key> OP_CHECKSIG   hybrid: both required
+leaf 0xc2:  <0x02‖Schnorr> OP_CHECKSIG <0x01‖SHRINCS> OP_CHECKSIGADD 1 OP_NUMEQUAL   either one
+leaf 0xc2:  <template> OP_CTV OP_DROP <0x01‖SHRINCS key> OP_CHECKSIG           covenant + PQ key
 leaf 0xc0:  <x-only key> OP_CHECKSIG                                         today's tapscript
 ```
 
@@ -52,6 +53,40 @@ SHRINCS is stateful for small signatures, with a stateless fallback:
 (`cargo run --release --example shrincs_bench`.) Every SHRINCS signature,
 even the smallest (549 bytes with its hash_type), exceeds today's 520-byte
 element limit. That is why leaf 0xc2 raises it to 6 000.
+
+## Compatible with SHRINCSnet, checked on its real chain
+
+With `shrincsnet = true`, shorproof validates P2MR exactly like the
+SHRINCSnet node (`shrincsnet/bitcoin-dev` @ `d8b7845`). That node is the
+prototype that SeedSigner, ZeusLN and other wallets already sign for.
+
+| Check | Result |
+|---|---|
+| Their SHRINCS vectors (draft `f6ec72b`; shorproof follows the newer `4a01ad5`) | 41/41 |
+| Their P-521 Schnorr vectors | 64/64 |
+| Their `feature_p2mr.py` spends, under consensus, policy and a tripped Tripwire | 152/152 |
+| Their secp256k1-hybrid vectors: keys re-derived from the secret keys, sighash with `key_version`, each signature part, full spend | 8/8 |
+| Tripwire key, derived independently | identical |
+| **Transactions mined on SHRINCSnet** (5 blocks sampled across the chain, up to height 1,483): 766 PQC-leaf and 3 P-521-leaf inputs | **771 accepted, 0 rejected** |
+| The same transactions with one signature byte changed | 769/769 rejected |
+
+31 of those mined transactions are kept in `tests/data/shrincsnet/` as a
+regression test. `examples/verify_blocks.rs` re-checks a fresh sample.
+
+P-521 Schnorr follows SHRINCSnet's spec: BIP-340 carried over, with 66-byte
+keys, 132-byte signatures and SHA-512 tagged hashes. It is built on
+RustCrypto's `p521` crate (`src/p521.rs`).
+
+Where the dialects differ:
+
+* **Single-leaf trees.** SHRINCSnet follows BIP 360 0.12: they are
+  anyone-can-spend. The `bip360` switch alone follows 0.13 (executed).
+* **Leaf 0xc0.** SHRINCSnet leaves it undefined in P2MR; BIP 360 runs it as
+  tapscript.
+* **Key types.** SHRINCSnet's 0xc2 key types are a bitmask (0x01 SHRINCS,
+  0x02 P-521, 0x04 secp256k1). In the CHECKSIGMUX draft, 0x02 is secp256k1
+  Schnorr. The two cannot both define 0xc2, so the config refuses
+  `shrincsnet` together with `checksigmux`.
 
 ## How it is checked
 
@@ -109,7 +144,7 @@ and 0 property violations:
   signatures. Two properties are checked:
   * policy ⊆ consensus;
   * each new rule only *restricts*. Anything valid with SHRINCS defined is
-    valid with flag 0x53 reserved, then with no scheme defined, then with
+    valid with flag 0x01 reserved, then with no scheme defined, then with
     0xc2 unknown. This is the soft-fork property (3.8 million runs; the
     corpus holds valid spends at every level).
 
@@ -136,7 +171,8 @@ full validation of **mainnet blocks 866,342 (7,972 inputs) and 367,891
 The post-quantum drafts leave gaps. These are shorproof's choices, so that
 reviewers can disagree with something precise:
 
-1. **SHRINCS flag byte: `0x53`** (`'S'`). No BIP assigns one yet. It is a
+1. **SHRINCS flag byte: `0x01`**, the value implementations of the CHECKSIGMUX
+   draft use (and SHRINCSnet's SHRINCS bit). No BIP assigns one yet. It is a
    placeholder (`interpreter::MUX_FLAG_SHRINCS`) and will follow the BIP.
 2. **SHRINCS sigops cost: 150 + depth (stateful), 1 500 (stateless).** The
    cost is a pure function of the signature's first byte, as CHECKSIGMUX
@@ -250,6 +286,6 @@ d'Inquisition. Comparé à l'interpréteur de Core sur des millions de cas, il
 n'a montré aucune divergence. Enfin, il valide des blocs mainnet complets
 dans Floresta.
 
-**Limites.** L'octet de schéma de SHRINCS (0x53) et son coût sont des choix
+**Limites.** L'octet de schéma de SHRINCS (0x01) et son coût sont des choix
 expérimentaux, en attendant un BIP. À utiliser uniquement sur regtest ou
 signet.

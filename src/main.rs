@@ -229,10 +229,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             };
             println!("secret key:     {}", hexe(&sk));
             println!("public key:     {}", hexe(&pk));
-            println!(
-                "mux public key: {}  (flag 0x53 = SHRINCS, EXPERIMENTAL)",
-                hexe(&mux_key)
-            );
+            println!("mux public key: {}  (flag 0x01 = SHRINCS)", hexe(&mux_key));
             println!("c2 leaf:        c2:{}", hexe(&leaf));
             println!(
                 "stateful signatures: {leaves} (state counter 0..{}), then stateless",

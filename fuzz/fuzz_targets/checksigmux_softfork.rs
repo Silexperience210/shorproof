@@ -6,7 +6,7 @@
 //! * nothing panics;
 //! * policy ⊆ consensus: accepted under policy ⇒ accepted by consensus;
 //! * each new rule only restricts: accepted with SHRINCS defined ⇒ accepted
-//!   with flag 0x53 reserved ⇒ accepted with no scheme defined ⇒ accepted
+//!   with flag 0x01 reserved ⇒ accepted with no scheme defined ⇒ accepted
 //!   with leaf 0xc2 unknown (no CHECKSIGMUX).
 #![no_main]
 use std::sync::OnceLock;

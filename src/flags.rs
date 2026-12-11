@@ -57,6 +57,16 @@ pub const MUX_SCHNORR: Flags = 1 << 28;
 /// (post-quantum, hash-based) is defined. **Experimental**: no BIP assigns
 /// this flag yet.
 pub const MUX_SHRINCS: Flags = 1 << 29;
+/// P2MR as run by SHRINCSnet (the prototype of the Delving "Design for a
+/// Bitcoin cryptography upgrade"): leaf 0xc2 = PQC (SHRINCS, SHRINCS+P-521,
+/// SHRINCS+P-521+secp256k1 keys), leaf 0xc4 = ECC (P-521, P-521+secp256k1),
+/// every other leaf version (0xc0 included) and single-leaf trees are
+/// anyone-can-spend. Requires [`P2MR`]; replaces [`CHECKSIGMUX`] in P2MR.
+pub const SHRINCSNET: Flags = 1 << 30;
+/// SHRINCSnet Tripwire tripped: every spend through leaf 0xc4 fails. A node
+/// sets it from the block after one that spends the Tripwire output
+/// ([`crate::p2mr::shrincsnet_tripwire_script_pubkey`]).
+pub const P2MR_ECC_DISABLED: Flags = 1 << 31;
 
 /// Name ↔ flag table (names as used in Core's JSON vectors).
 pub const NAMES: &[(&str, Flags)] = &[
@@ -105,6 +115,8 @@ pub const NAMES: &[(&str, Flags)] = &[
     ("CHECKSIGMUX", CHECKSIGMUX),
     ("MUX_SCHNORR", MUX_SCHNORR),
     ("MUX_SHRINCS", MUX_SHRINCS),
+    ("SHRINCSNET", SHRINCSNET),
+    ("P2MR_ECC_DISABLED", P2MR_ECC_DISABLED),
 ];
 
 /// Parse a comma-separated flag list (`"P2SH,WITNESS"`, `"NONE"` or `""`).

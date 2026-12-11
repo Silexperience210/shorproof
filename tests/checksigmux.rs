@@ -4,7 +4,7 @@
 //!
 //! The leaf-version and scheme rules follow the pqc-workgroup drafts
 //! ("CHECKSIG Multiplexer", "Multi-Scheme Flag 0x02") @ 81bcdb2. The SHRINCS
-//! flag byte (0x53) and its sigops cost are this crate's **experimental**
+//! flag byte (0x01, not yet in a BIP) and its sigops cost are this crate's **experimental**
 //! choices: no BIP assigns them yet.
 
 use bitcoin::absolute::LockTime;
@@ -490,7 +490,7 @@ fn activation_and_policy() {
         err(ScriptError::DiscourageUpgradableTaprootVersion)
     );
 
-    // CHECKSIGMUX active but SHRINCS not yet: flag 0x53 is reserved, i.e.
+    // CHECKSIGMUX active but SHRINCS not yet: flag 0x01 is reserved, i.e.
     // succeeds unconditionally, and policy refuses it.
     let mux_no_pq = p2mr_only | flags::CHECKSIGMUX | flags::MUX_SCHNORR;
     assert_eq!(out.spend(&tx, 0, junk.clone(), mux_no_pq), Ok(()));

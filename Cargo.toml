@@ -12,6 +12,7 @@ exclude = ["diff/", "fuzz/"]
 
 [dependencies]
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }
+p521 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 rayon = { version = "1", optional = true }
 secp256k1 = { version = "0.33", features = ["std", "global-context"] }
 serde = { version = "1.0.200", features = ["derive"] }
