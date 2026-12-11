@@ -137,6 +137,38 @@ Options:
   Then open the link on your computer. Listening on another address is
   possible, but then anyone on the network who has the link controls your
   test keys.
+* `--token-file FILE` keeps the same link across restarts. The token is
+  read from FILE, or created there (mode 600) on first start; a file other
+  users can read is refused. When the output is not a terminal (a service),
+  the token is not printed. Delete the file and restart to change it.
+
+#### As a service, reachable from your phone (Tailscale)
+
+The interface stays on 127.0.0.1; Tailscale carries it, over HTTPS, to the
+devices of your own tailnet only. Nothing is opened to the internet.
+
+```ini
+# ~/.config/systemd/user/shorproof-ui.service
+[Unit]
+Description=shorproof ui (test networks only)
+
+[Service]
+ExecStart=%h/.cargo/bin/shorproof ui --listen 127.0.0.1:8521 --token-file %h/.shorproof/ui.token
+Restart=on-failure
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload && systemctl --user enable --now shorproof-ui
+tailscale serve --bg --https=8521 http://127.0.0.1:8521   # tailnet only; never `tailscale funnel`
+echo "https://$(tailscale status --json | python3 -c 'import sys,json;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'):8521/?t=$(cat ~/.shorproof/ui.token)"
+```
+
+Open the printed link on the phone, with the Tailscale app connected. The
+link is a password to your test keys: do not share it.
 
 ### Command line
 

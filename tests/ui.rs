@@ -262,3 +262,101 @@ fn ui_rejects_non_ascii_hex_without_panicking() {
     }
     assert_eq!(api(&s, "info", json!({})).0, 200);
 }
+
+/// Starts `shorproof ui --token-file FILE` with stdout piped (as under a
+/// service manager). Returns the server, or the error printed on refusal.
+fn start_with_token_file(dir: &std::path::Path, file: &std::path::Path) -> Result<Server, String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_shorproof"))
+        .args(["ui", "--listen", "127.0.0.1:0", "--data-dir"])
+        .arg(dir)
+        .arg("--token-file")
+        .arg(file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    if line.is_empty() {
+        let mut e = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut e).unwrap();
+        let _ = child.wait();
+        return Err(e);
+    }
+    // Piped stdout = a log: the token must not be printed, only where it is.
+    assert!(
+        line.contains(&format!("<token in {}>", file.display())),
+        "{line}"
+    );
+    let addr = line
+        .trim()
+        .strip_prefix("Shorproof UI: http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    let token = std::fs::read_to_string(file).unwrap().trim().to_string();
+    assert!(!line.contains(&token), "token leaked to stdout: {line}");
+    Ok(Server {
+        child,
+        addr,
+        token,
+        dir: dir.to_path_buf(),
+    })
+}
+
+#[test]
+fn ui_token_file_is_stable_private_and_validated() {
+    let base = std::env::temp_dir().join(format!("shorproof-ui-tokfile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let file = base.join("ui.token");
+
+    // First start creates an owner-only token file; the API accepts it.
+    let s = start_with_token_file(&base.join("d1"), &file).unwrap();
+    let token = s.token.clone();
+    assert_eq!(token.len(), 32);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(m & 0o777, 0o600);
+    }
+    assert_eq!(api(&s, "info", json!({})).0, 200);
+    drop(s);
+
+    // Restart: same token.
+    let s = start_with_token_file(&base.join("d2"), &file).unwrap();
+    assert_eq!(s.token, token);
+    assert_eq!(api(&s, "info", json!({})).0, 200);
+    assert_eq!(
+        http(&s, "POST", "/api/info", Some(&"0".repeat(32)), "{}").0,
+        403
+    );
+    drop(s);
+
+    // A token file other users can read is refused.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let e = start_with_token_file(&base.join("d3"), &file)
+            .err()
+            .unwrap();
+        assert!(e.contains("chmod 600"), "{e}");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // A malformed or too short token is refused.
+    for bad in ["short", "zz", &"g".repeat(40)] {
+        std::fs::write(&file, bad).unwrap();
+        let e = start_with_token_file(&base.join("d4"), &file)
+            .err()
+            .unwrap();
+        assert!(e.contains("32 to 128 hex"), "{bad}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

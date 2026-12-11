@@ -11,7 +11,7 @@
 //!              [--key-out FILE] [--state FILE]
 //! shorproof shrincs-sign --key KEYFILE --state FILE (--msg <hex> | --msg-file FILE)
 //!              [--ctx <hex> | --ctx-file FILE]
-//! shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR]
+//! shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR] [--token-file FILE]
 //! ```
 //!
 //! Large or secret inputs do not have to go on the command line (Linux caps
@@ -52,7 +52,7 @@ USAGE:
   shorproof shrincs-sign --key KEYFILE --state FILE (--msg <hex> | --msg-file FILE)
                    [--ctx <hex> | --ctx-file FILE]  (signs, managing the state counter)
 
-  shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR]  (local web interface in your browser)
+  shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR] [--token-file FILE]  (local web interface in your browser)
 
 FILES AND STANDARD INPUT:
   Every --...-file option reads FILE, or standard input when FILE is '-'.

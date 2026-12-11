@@ -6,6 +6,11 @@
 //! so another web page open in the same browser cannot use the API. Keys
 //! live in `<data-dir>/keys/` as owner-only files; nothing leaves the
 //! machine. Test networks only.
+//!
+//! `--token-file FILE` keeps the same token across restarts (for a service):
+//! the token is read from FILE, or generated and written there (mode 600) on
+//! first start. In that mode the token is printed only to a terminal, never
+//! to a log.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -71,6 +76,52 @@ fn hexd(s: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
+/// Token kept in a file across restarts: read it, or create the file (owner-only)
+/// with a fresh random token. Refuses a file other users can read.
+fn file_token(path: &Path) -> Result<String, String> {
+    let shown = path.display();
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(path)
+                    .map_err(|e| format!("{shown}: {e}"))?
+                    .permissions()
+                    .mode();
+                if mode & 0o077 != 0 {
+                    return Err(format!(
+                        "{shown}: other users can read this token file (mode {:o}); run chmod 600 on it",
+                        mode & 0o777
+                    ));
+                }
+            }
+            let t = text.trim();
+            if t.len() < 32 || t.len() > 128 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!(
+                    "{shown}: the token must be 32 to 128 hex characters (delete the file to get a new one)"
+                ));
+            }
+            Ok(t.to_ascii_lowercase())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let t = random_token()?;
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600);
+            }
+            let mut f = o.open(path).map_err(|e| format!("{shown}: {e}"))?;
+            f.write_all(format!("{t}\n").as_bytes())
+                .map_err(|e| format!("{shown}: {e}"))?;
+            Ok(t)
+        }
+        Err(e) => Err(format!("{shown}: {e}")),
+    }
+}
+
 fn random_token() -> Result<String, String> {
     let mut b = [0u8; 16];
     std::fs::File::open("/dev/urandom")
@@ -100,6 +151,7 @@ fn token_ok(given: &str, expected: &str) -> bool {
 pub fn run(args: &[String]) -> Result<ExitCode, String> {
     let mut listen = "127.0.0.1:8521".to_string();
     let mut data_dir: Option<PathBuf> = None;
+    let mut token_file: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -107,9 +159,12 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
             "--data-dir" => {
                 data_dir = Some(PathBuf::from(it.next().ok_or("--data-dir needs a folder")?))
             }
+            "--token-file" => {
+                token_file = Some(PathBuf::from(it.next().ok_or("--token-file needs a file")?))
+            }
             other => {
                 return Err(format!(
-                    "unknown argument {other} (ui [--listen ADDR:PORT] [--data-dir DIR])"
+                    "unknown argument {other} (ui [--listen ADDR:PORT] [--data-dir DIR] [--token-file FILE])"
                 ));
             }
         }
@@ -130,7 +185,10 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
         TcpListener::bind(&listen).map_err(|e| format!("cannot listen on {listen}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let ui = Arc::new(Ui {
-        token: random_token()?,
+        token: match &token_file {
+            Some(p) => file_token(p)?,
+            None => random_token()?,
+        },
         keys_dir,
     });
     if !addr.ip().is_loopback() {
@@ -138,7 +196,13 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
             "WARNING: listening on {addr}, reachable from other machines. Anyone with the URL below controls your test keys."
         );
     }
-    println!("Shorproof UI: http://{addr}/?t={}", ui.token);
+    match &token_file {
+        // A service's stdout ends up in a log: show the token only to a person.
+        Some(p) if !std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
+            println!("Shorproof UI: http://{addr}/?t=<token in {}>", p.display())
+        }
+        _ => println!("Shorproof UI: http://{addr}/?t={}", ui.token),
+    }
     println!("Keys folder: {}", ui.keys_dir.display());
     println!("Open the link above in your browser. Ctrl+C to stop. TEST NETWORKS ONLY.");
     let _ = std::io::stdout().flush();
