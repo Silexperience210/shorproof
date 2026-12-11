@@ -29,10 +29,13 @@ and macOS on Apple silicon. Each archive holds the `shorproof` binary and the
 docs.
 
 ```sh
-tar xzf shorproof-v0.1.0-<target>.tar.gz
-shasum -a 256 -c shorproof-v0.1.0-<target>.tar.gz.sha256   # must print OK
-./shorproof-v0.1.0-<target>/shorproof --help
+tar xzf shorproof-<version>-<target>.tar.gz
+shasum -a 256 -c shorproof-<version>-<target>.tar.gz.sha256   # must print OK
+./shorproof-<version>-<target>/shorproof --help
 ```
+
+Replace `<version>` with the release you downloaded (for example `v0.1.0`)
+and `<target>` with your machine. `shorproof ui` is in v0.1.1 and later.
 
 Building from source (below) also runs the test suite on your machine.
 

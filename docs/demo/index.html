@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shorproof explained</title>
+<meta name="claude:search" content="An interactive explainer of quantum-safe Bitcoin outputs. Run Shor's algorithm against a Taproot output and a P2MR output, click through a P2MR script tree, slide a SHRINCS state counter to see signature sizes, break signature schemes to test hybrid keys, and trip the Tripwire. Bold black, white and vermilion layout, in English or French.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#120d0b);--ink:light-dark(#111111,#f3ece8);--muted:light-dark(#555555,#b9aea8);--red:#ff4a1c;--on-red:#120d0b;--line:light-dark(#e6e2df,#3a2c26);--pane:light-dark(#f6f3f1,#1d1512);--ok:light-dark(#0b7a3b,#5fd08f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;margin:0}
+h2{font-size:clamp(30px,4.2vw,46px)}
+p{max-width:68ch}
+.band{padding-block:clamp(36px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.in{max-width:1240px;margin:0 auto}
+button{font:inherit;font-weight:600;min-height:44px;padding:0 18px;border-radius:999px;border:2px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+button.alt{background:none;color:var(--ink)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13.5px;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;align-items:center;gap:12px;padding:14px max(5vw,16px)}
+.top b{font-family:"Sofia Sans Condensed",sans-serif;font-size:22px}
+.top .sp{flex:1}
+.top a{color:var(--ink)}
+.lang{display:flex}.lang button{min-height:36px;padding:0 12px;border-radius:0;background:none;color:var(--ink);border:2px solid var(--ink)}
+.lang button+button{border-left:0}.lang button.on{background:var(--ink);color:var(--bg)}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);min-height:min(88vh,760px)}
+.hero .say{padding:clamp(28px,5vw,64px) max(5vw,16px);display:flex;flex-direction:column;justify-content:center;gap:18px}
+.hero h1{font-size:clamp(40px,5.6vw,64px)}
+.hero p{font-size:17px;margin:0;color:var(--muted)}
+.mass{background:var(--red);color:var(--on-red);padding:clamp(24px,4vw,56px) max(5vw,16px);display:flex;flex-direction:column;justify-content:center;gap:16px}
+.coins{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.coin{background:#fff8f5;color:#120d0b;border-radius:18px;padding:18px;box-shadow:0 10px 0 rgba(18,13,11,.25);transition:transform .4s}
+.coin h3{margin:0 0 6px;font-size:18px}.coin .sub{font-size:14px;color:#5a4a43;margin:0 0 10px}
+.coin .chain{background:#120d0b;color:#ffd9cc;border-radius:10px;padding:10px 12px;font-size:12.5px}
+.coin .verdict{margin-top:12px;font-weight:600;font-size:15px;min-height:3em}
+.coin.lost{transform:rotate(-2deg)}.coin.lost .verdict{color:#b3200a}.coin.safe .verdict{color:#0b6b33}
+.mass button{align-self:flex-start;background:#120d0b;color:#fff;border-color:#120d0b}
+.mass .note{font-size:14px;margin:0;color:var(--on-red)}
+@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}.coins{grid-template-columns:minmax(0,1fr)}}
+</style>
+<div class="top"><b>Shorproof</b><span class="sp"></span><a href="https://github.com/Silexperience210/shorproof" data-k="gh">Code on GitHub</a><div class="lang" role="group" aria-label="Language"><button data-l="en" class="on">EN</button><button data-l="fr">FR</button></div></div>
+<header class="hero">
+  <div class="say">
+    <h1 data-k="h1">Bitcoin outputs that Shor's algorithm cannot open</h1>
+    <p data-k="lead">A large quantum computer could turn any public key it can see back into its secret key. Taproot outputs show their key on chain from the day they are created. P2MR outputs show only a hash until they are spent, and are spent with post-quantum signatures.</p>
+    <p data-k="lead2">Shorproof is an independent Rust implementation of these proposals, checked against the live SHRINCSnet test network.</p>
+  </div>
+  <div class="mass">
+    <div class="coins">
+      <div class="coin" id="c_tr"><h3>Taproot (P2TR)</h3><p class="sub" data-k="tr_sub">What the blockchain stores:</p>
+        <div class="chain mono">OP_1 &lt;x-only public key&gt;<br>5120 02a7…9f4c</div><div class="verdict" id="v_tr" data-k="v_wait">Waiting.</div></div>
+      <div class="coin" id="c_mr"><h3>P2MR (BIP 360)</h3><p class="sub" data-k="mr_sub">What the blockchain stores:</p>
+        <div class="chain mono">OP_2 &lt;Merkle root&gt;<br>5220 7c31…e08a</div><div class="verdict" id="v_mr" data-k="v_wait">Waiting.</div></div>
+    </div>
+    <button id="shor" data-k="run">Run Shor's algorithm</button>
+    <p class="note" data-k="note">Illustration: no quantum computer can do this today. Estimates of when one might range from years to decades.</p>
+  </div>
+</header>
+
+<style>
+.tree{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);align-items:start;margin-top:24px}
+.tree svg{width:100%;height:auto;display:block}
+.tree .node{fill:var(--pane);stroke:currentColor;stroke-width:1.5}
+.tree .leaf{cursor:pointer}
+.tree .leaf rect{fill:var(--bg);stroke:currentColor;stroke-width:2;transition:fill .2s}
+.tree .leaf.on rect{fill:var(--red);stroke:var(--red)}
+.tree .leaf.off rect{stroke-dasharray:6 5}.tree .leaf.off:not(.on){opacity:.4}.tree .leaf.off.on rect{fill:var(--pane);stroke:var(--red)}.tree .leaf.off.on text{fill:currentColor}
+.tree .edge{stroke:currentColor;stroke-width:2;fill:none}.tree .edge.path{stroke:var(--red);stroke-width:5}
+.tree text{fill:currentColor;font-size:13px}.tree .leaf.on text{fill:var(--on-red)}
+.tree .hid{font-size:11.5px;fill:var(--muted)}
+.detail{background:var(--pane);border-radius:18px;padding:20px 22px}
+.detail h3{margin:0 0 8px;font-size:20px}
+.detail dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 14px;margin:14px 0 0;font-size:15px}
+.detail dt{color:var(--muted)}.detail dd{margin:0}
+.detail .x{color:#b3200a;font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;align-items:center}
+@media(max-width:860px){.tree{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band"><div class="in">
+  <h2 data-k="t_h">One output, several ways to spend it, only one revealed</h2>
+  <p data-k="t_p">A P2MR output commits to a tree of scripts. Spending reveals one leaf and the hashes on its path (the control block); the other leaves stay hidden forever. Click a leaf.</p>
+  <div class="tree">
+    <figure style="margin:0">
+      <svg viewBox="0 0 640 330" role="img" aria-label="A P2MR tree with four spending scripts under one Merkle root" id="tsvg">
+        <path class="edge" id="e_ab" d="M320 52 L170 130"/><path class="edge" id="e_cd" d="M320 52 L470 130"/>
+        <path class="edge" id="e_a" d="M170 160 L85 220"/><path class="edge" id="e_b" d="M170 160 L245 220"/>
+        <path class="edge" id="e_c" d="M470 160 L395 220"/><path class="edge" id="e_d" d="M470 160 L555 220"/>
+        <rect class="node" x="250" y="22" width="140" height="34" rx="17"/><text x="320" y="44" text-anchor="middle" data-k="root">Merkle root</text>
+        <rect class="node" x="120" y="130" width="100" height="30" rx="15"/><text x="170" y="150" text-anchor="middle" class="hid">hash</text>
+        <rect class="node" x="420" y="130" width="100" height="30" rx="15"/><text x="470" y="150" text-anchor="middle" class="hid">hash</text>
+        <g id="leaves"></g>
+      </svg>
+      <div class="row"><button class="alt" id="trip" data-k="trip">Trip the Tripwire</button><span id="tripnote" style="color:var(--muted);font-size:14px"></span></div>
+    </figure>
+    <div class="detail" id="detail" aria-live="polite"></div>
+  </div>
+</div></section>
+
+<style>
+.dark{background:#120d0b;color:#f3ece8}
+.dark p{color:#cdbfb8}
+.slider{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);margin-top:24px;align-items:start}
+.ctl label{display:block;font-weight:600;margin:14px 0 6px}
+.ctl input[type=range]{width:100%;accent-color:var(--red);height:44px}
+.ctl select{font:inherit;font-size:16px;min-height:44px;padding:0 12px;border-radius:12px;background:#1d1512;color:#f3ece8;border:1px solid #3a2c26}
+.bars{display:grid;gap:14px}
+.bar .lab{display:flex;justify-content:space-between;gap:10px;font-size:15px;margin-bottom:5px}
+.bar .tr{height:30px;background:#2a1f1b;border-radius:6px;overflow:hidden}
+.bar .fill{height:100%;background:#f3ece8;border-radius:6px;transition:width .3s}
+.bar.hot .fill{background:var(--red)}
+.state{font-size:15px;margin-top:10px;color:#cdbfb8}
+@media(max-width:860px){.slider{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band dark"><div class="in">
+  <h2 data-k="s_h">SHRINCS: small signatures for as long as you keep count</h2>
+  <p data-k="s_p">SHRINCS is a hash-based signature: it relies only on SHA-256, which quantum computers only weaken modestly. Each key holds a small number of one-time leaves. While the signer remembers which leaves it used, signatures stay near 548 bytes; once they run out, or the count is lost, it falls back to stateless signatures of 5,777 bytes, which are always safe.</p>
+  <div class="slider">
+    <div class="ctl">
+      <label for="depth" data-k="s_tree">Tree</label>
+      <select id="depth"></select>
+      <label for="ctr"><span data-k="s_ctr">Signatures already made</span>: <span id="ctrv"></span></label>
+      <input type="range" id="ctr" min="0" max="12" value="0">
+      <div class="row"><button id="lose" style="background:#f3ece8;color:#120d0b;border-color:#f3ece8" data-k="lose">Lose the state file</button><button class="alt" id="reset" style="color:#f3ece8;border-color:#f3ece8" data-k="reset">Reset</button></div>
+      <div class="state" id="stxt"></div>
+    </div>
+    <div class="bars" id="bars"></div>
+  </div>
+</div></section>
+
+<style>
+.hyb{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:clamp(20px,4vw,48px);margin-top:24px;align-items:start}
+.tog{display:grid;gap:10px}
+.tog label{display:flex;gap:12px;align-items:center;min-height:44px;font-size:16px;padding:0 14px;border:2px solid var(--line);border-radius:14px;cursor:pointer}
+.tog input{width:20px;height:20px;accent-color:var(--red)}
+.keys{display:grid;gap:12px}
+.key{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;padding:14px 18px;border-radius:14px;background:var(--pane)}
+.key .nm{font-weight:600}.key .sch{color:var(--muted);font-size:14px}
+.key .res{grid-row:span 2;align-self:center;font-weight:600;font-size:15px;padding:6px 12px;border-radius:999px}
+.key .res.safe{color:var(--ok);border:2px solid var(--ok)}.key .res.lost{background:var(--red);color:var(--on-red)}
+.chainline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:16px;font-size:14px}
+.chainline span{padding:6px 10px;border-radius:8px;background:var(--pane)}.chainline i{font-style:normal;color:var(--muted)}
+@media(max-width:860px){.hyb{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band"><div class="in">
+  <h2 data-k="h_h">Hybrid keys: forging a signature needs every scheme broken</h2>
+  <p data-k="h_p">SHRINCSnet keys can combine schemes. The signature is made of parts, weakest first; each part signs the message plus all the parts before it, so no part can be swapped or stripped. Pretend some schemes are broken and see which keys could have a signature forged once the key is known: a Taproot key is known from day one, a P2MR leaf key only once its coins are being spent.</p>
+  <div class="hyb">
+    <div>
+      <div class="tog">
+        <label><input type="checkbox" id="b_secp"> <span data-k="b_secp">secp256k1 is broken (quantum computer)</span></label>
+        <label><input type="checkbox" id="b_p521"> <span data-k="b_p521">P-521 is broken (quantum computer)</span></label>
+        <label><input type="checkbox" id="b_shr"> <span data-k="b_shr">SHA-256 / SHRINCS is broken (unexpected flaw)</span></label>
+      </div>
+      <div class="chainline"><span>secp256k1(m)</span><i>→</i><span>P-521(m‖s₁)</span><i>→</i><span>SHRINCS(m‖s₁‖s₂)</span></div>
+    </div>
+    <div class="keys" id="keys"></div>
+  </div>
+</div></section>
+
+<style>
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;margin-top:28px;background:var(--on-red)}
+@media(max-width:860px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:520px){.figs{grid-template-columns:minmax(0,1fr)}}
+.fig{background:var(--red);color:var(--on-red);padding:22px 20px}
+.fig .big{font-size:clamp(40px,5vw,60px)}
+.fig p{margin:6px 0 0;font-size:15px}
+.redband{background:var(--red);color:var(--on-red)}
+.redband p{color:var(--on-red)}
+.foot{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;margin-top:30px}
+.foot a{color:var(--on-red);font-weight:600}
+</style>
+<section class="band redband"><div class="in">
+  <h2 data-k="f_h">Checked against the real test network, not just its own tests</h2>
+  <p data-k="f_p">SHRINCSnet is a public signet where this design has been running since December 2026, with wallets already signing on it. Shorproof re-validates its blocks offline and agrees with its node.</p>
+  <div class="figs" id="figs"></div>
+  <div class="foot"><p style="margin:0;font-weight:600" data-k="warn">Experimental, unreviewed code: test networks only, never real funds.</p><a href="https://github.com/Silexperience210/shorproof" data-k="gh2">github.com/Silexperience210/shorproof</a></div>
+</div></section>
+
+<script>
+{
+const FR = {
+  gh: "Code sur GitHub", gh2: "github.com/Silexperience210/shorproof",
+  h1: "Des sorties Bitcoin que l'algorithme de Shor ne peut pas ouvrir",
+  lead: "Un gros ordinateur quantique pourrait retrouver la clé secrète derrière toute clé publique qu'il voit. Les sorties Taproot affichent leur clé sur la chaîne dès leur création. Les sorties P2MR n'affichent qu'une empreinte jusqu'à leur dépense, et se dépensent avec des signatures post-quantiques.",
+  lead2: "Shorproof est une implémentation indépendante en Rust de ces propositions, vérifiée sur le réseau de test SHRINCSnet en fonctionnement.",
+  tr_sub: "Ce que stocke la blockchain :", mr_sub: "Ce que stocke la blockchain :", v_wait: "En attente.", run: "Lancer l'algorithme de Shor", again: "Recommencer",
+  note: "Illustration : aucun ordinateur quantique ne sait le faire aujourd'hui. Les estimations vont de quelques années à plusieurs décennies.",
+  v_tr: "Clé publique visible → clé secrète retrouvée. Les fonds peuvent être volés.", v_mr: "Rien à attaquer : aucune clé publique sur la chaîne. Les fonds restent en sécurité.",
+  t_h: "Une sortie, plusieurs façons de la dépenser, une seule révélée",
+  t_p: "Une sortie P2MR s'engage sur un arbre de scripts. La dépense révèle une feuille et les empreintes de son chemin (le bloc de contrôle) ; les autres feuilles restent cachées pour toujours. Clique sur une feuille.",
+  root: "Racine de Merkle", trip: "Déclencher le Tripwire", untrip: "Annuler le Tripwire",
+  tripnote: "Quelqu'un a dépensé la sortie piège : P-521 est cassé. Les feuilles 0xc4 sont désactivées à partir du bloc suivant.",
+  s_h: "SHRINCS : de petites signatures tant que tu tiens le compte",
+  s_p: "SHRINCS est une signature à base de hachage : elle ne repose que sur SHA-256, que les ordinateurs quantiques n'affaiblissent que modestement. Chaque clé contient un petit nombre de feuilles à usage unique. Tant que le signataire se souvient de celles qu'il a utilisées, les signatures restent proches de 548 octets ; une fois épuisées, ou si le compte est perdu, il passe à des signatures sans état de 5 777 octets, toujours sûres.",
+  s_tree: "Arbre", s_ctr: "Signatures déjà faites", lose: "Perdre le fichier d'état", reset: "Réinitialiser",
+  h_h: "Clés hybrides : falsifier une signature exige de casser tous les schémas",
+  h_p: "Les clés SHRINCSnet peuvent combiner plusieurs schémas. La signature est faite de morceaux, du plus faible au plus fort ; chaque morceau signe le message plus tous les morceaux précédents, donc aucun ne peut être remplacé ou retiré. Fais comme si certains schémas étaient cassés et regarde quelles clés verraient une signature falsifiée une fois la clé connue : une clé Taproot est connue dès le premier jour, une clé de feuille P2MR seulement quand ses fonds sont dépensés.",
+  b_secp: "secp256k1 est cassé (ordinateur quantique)", b_p521: "P-521 est cassé (ordinateur quantique)", b_shr: "SHA-256 / SHRINCS est cassé (faille imprévue)",
+  f_h: "Vérifié sur le vrai réseau de test, pas seulement sur ses propres tests",
+  f_p: "SHRINCSnet est un signet public où ce design tourne depuis décembre 2026, avec des wallets qui y signent déjà. Shorproof revalide ses blocs hors ligne et donne les mêmes résultats que son nœud.",
+  warn: "Code expérimental, non relu : réseaux de test uniquement, jamais de vrais fonds.",
+};
+const EN = {};
+document.querySelectorAll("[data-k]").forEach(el => EN[el.dataset.k] = el.textContent);
+Object.assign(EN, {
+  again: "Run it again", v_tr: "Public key visible → secret key recovered. The coins can be stolen.",
+  v_mr: "Nothing to attack: no public key on chain. The coins stay safe.",
+  untrip: "Undo the Tripwire", tripnote: "Someone spent the trap output: P-521 is broken. Leaf 0xc4 is disabled from the next block on.",
+});
+let lang = "en";
+try { lang = localStorage.getItem("shorproof_demo_lang") || ((navigator.language || "").startsWith("fr") ? "fr" : "en"); } catch (_) {}
+const t = k => (lang === "fr" ? FR[k] : EN[k]) ?? EN[k] ?? k;
+const $ = id => document.getElementById(id);
+
+// --- Hero
+let shot = false;
+function hero() {
+  $("c_tr").classList.toggle("lost", shot); $("c_mr").classList.toggle("safe", shot);
+  $("v_tr").textContent = shot ? t("v_tr") : t("v_wait");
+  $("v_mr").textContent = shot ? t("v_mr") : t("v_wait");
+  $("shor").textContent = shot ? t("again") : t("run");
+}
+$("shor").onclick = () => { shot = !shot; hero(); };
+
+// --- Tree
+const LEAVES = [
+  { id: "a", x: 85, ver: "0xc2", name: { en: "Post-quantum key", fr: "Clé post-quantique" }, script: "<0x01‖SHRINCS key> OP_CHECKSIG",
+    sig: { en: "549 to 5,778 bytes (SHRINCS + hash type)", fr: "549 à 5 778 octets (SHRINCS + type de hachage)" },
+    why: { en: "The everyday spend once quantum computers are a real threat.", fr: "La dépense de tous les jours quand les ordinateurs quantiques seront une vraie menace." } },
+  { id: "b", x: 245, ver: "0xc2", name: { en: "Hybrid key 0x07", fr: "Clé hybride 0x07" }, script: "<0x07‖SHRINCS‖P-521‖secp256k1> OP_CHECKSIG",
+    sig: { en: "745 bytes and up (64 + 132 + 548 + 1)", fr: "745 octets et plus (64 + 132 + 548 + 1)" },
+    why: { en: "Belt and braces: forging it needs every scheme broken.", fr: "Ceinture et bretelles : la falsifier exige de casser tous les schémas." } },
+  { id: "c", x: 395, ver: "0xc4", name: { en: "P-521 key", fr: "Clé P-521" }, script: "<P-521 key> OP_CHECKSIG", ecc: true,
+    sig: { en: "132 bytes", fr: "132 octets" },
+    why: { en: "Small and cheap today; switched off by the Tripwire the day P-521 falls.", fr: "Petite et bon marché aujourd'hui ; coupée par le Tripwire le jour où P-521 tombe." } },
+  { id: "d", x: 555, ver: "0xc2", name: { en: "Recovery after 1 day", fr: "Secours après 1 jour" }, script: "144 OP_CSV OP_DROP <0x01‖recovery key> OP_CHECKSIG",
+    sig: { en: "549 bytes and up", fr: "549 octets et plus" },
+    why: { en: "Ordinary script features keep working inside P2MR leaves.", fr: "Les fonctions de script habituelles marchent toujours dans les feuilles P2MR." } },
+];
+const PATHS = { a: ["e_ab", "e_a"], b: ["e_ab", "e_b"], c: ["e_cd", "e_c"], d: ["e_cd", "e_d"] };
+let sel = "a", tripped = false;
+function tree() {
+  $("leaves").innerHTML = LEAVES.map(l => `<g class="leaf ${l.id === sel ? "on" : ""} ${l.ecc && tripped ? "off" : ""}" data-id="${l.id}" tabindex="0" role="button" aria-label="${l.name[lang]}">
+    <rect x="${l.x - 70}" y="220" width="140" height="84" rx="14"/>
+    <text x="${l.x}" y="246" text-anchor="middle" font-weight="600">${l.ver}</text>
+    <text x="${l.x}" y="268" text-anchor="middle">${l.name[lang]}</text>
+    <text x="${l.x}" y="290" text-anchor="middle" class="${l.id === sel ? "" : "hid"}">${l.id === sel ? (lang === "fr" ? "révélée" : "revealed") : (lang === "fr" ? "cachée" : "hidden")}</text></g>`).join("");
+  document.querySelectorAll(".edge").forEach(e => e.classList.toggle("path", PATHS[sel].includes(e.id)));
+  const l = LEAVES.find(x => x.id === sel), off = l.ecc && tripped;
+  $("detail").innerHTML = `<h3>${l.name[lang]}</h3><p style="margin:0">${l.why[lang]}</p>
+    <dl><dt>${lang === "fr" ? "Version de feuille" : "Leaf version"}</dt><dd class="mono">${l.ver}</dd>
+    <dt>Script</dt><dd class="mono">${l.script.replace(/</g, "&lt;")}</dd>
+    <dt>${lang === "fr" ? "Signature" : "Signature"}</dt><dd>${l.sig[lang]}</dd>
+    <dt>${lang === "fr" ? "Bloc de contrôle" : "Control block"}</dt><dd>${lang === "fr" ? "65 octets : 1 + 2 empreintes de 32" : "65 bytes: 1 + two 32-byte hashes"}</dd>
+    <dt>${lang === "fr" ? "Reste caché" : "Stays hidden"}</dt><dd>${lang === "fr" ? "les 3 autres scripts" : "the 3 other scripts"}</dd></dl>
+    ${off ? `<p class="x">${lang === "fr" ? "Tripwire déclenché : cette feuille ne peut plus être dépensée. Les feuilles 0xc2 restent disponibles." : "Tripwire tripped: this leaf can no longer be spent. The 0xc2 leaves still can."}</p>` : ""}`;
+  $("trip").textContent = tripped ? t("untrip") : t("trip");
+  $("tripnote").textContent = tripped ? t("tripnote") : "";
+}
+$("leaves").addEventListener("click", e => { const g = e.target.closest(".leaf"); if (g) { sel = g.dataset.id; tree(); } });
+$("leaves").addEventListener("keydown", e => { const g = e.target.closest(".leaf"); if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); sel = g.dataset.id; tree(); } });
+$("trip").onclick = () => { tripped = !tripped; if (tripped) sel = "c"; tree(); };
+
+// --- SHRINCS sizes (bytes; from the SHRINCS draft's signature format)
+const TREES = [{ d: 4, bal: false }, { d: 8, bal: false }, { d: 12, bal: false }, { d: 10, bal: true }, { d: 16, bal: true }];
+const sfSize = k => 1 + 16 + Math.ceil(Math.min(k, 64) / 8) + 2 + 512 + 16 * k;
+let lost = false;
+function shrincs() {
+  const tr = TREES[+$("depth").value], ctr = +$("ctr").value;
+  const total = tr.bal ? 2 ** tr.d : tr.d + 1;
+  $("ctr").max = tr.bal ? Math.min(total + 2, 60) : total + 2;
+  let size, stateful;
+  if (lost || ctr >= total) { size = 5777; stateful = false; }
+  else { stateful = true; size = sfSize(tr.bal ? tr.d : Math.min(ctr + 1, tr.d)); }
+  $("ctrv").textContent = ctr;
+  const rows = [
+    { k: lang === "fr" ? "Cette signature SHRINCS" : "This SHRINCS signature", v: size, hot: true },
+    { k: lang === "fr" ? "SHRINCS sans état" : "SHRINCS stateless", v: 5777 },
+    { k: "P-521 Schnorr", v: 132 },
+    { k: lang === "fr" ? "Schnorr secp256k1 (aujourd'hui)" : "secp256k1 Schnorr (today)", v: 64 },
+  ];
+  $("bars").innerHTML = rows.map(r => `<div class="bar ${r.hot ? "hot" : ""}"><div class="lab"><span>${r.k}</span><b>${r.v.toLocaleString(lang)} ${lang === "fr" ? "octets" : "bytes"}</b></div>
+    <div class="tr"><div class="fill" style="width:${Math.max(1.5, r.v / 5777 * 100)}%"></div></div></div>`).join("");
+  const left = Math.max(0, total - ctr);
+  $("stxt").textContent = lost ? (lang === "fr" ? "État perdu : le signataire refuse de repartir de zéro (ce serait réutiliser une feuille) et signe sans état." : "State lost: the signer refuses to start again at zero (that would reuse a leaf) and signs statelessly.")
+    : stateful ? (lang === "fr" ? `Signature à état. Encore ${left.toLocaleString("fr")} sur ${total.toLocaleString("fr")}. Le compteur est enregistré sur disque avant que la signature sorte.` : `Stateful signature. ${left.toLocaleString("en")} of ${total.toLocaleString("en")} left. The counter is written to disk before the signature leaves.`)
+    : (lang === "fr" ? "Feuilles à état épuisées : signatures sans état à partir de maintenant." : "Stateful leaves used up: stateless signatures from now on.");
+}
+function fillTrees() {
+  $("depth").innerHTML = TREES.map((tr, i) => `<option value="${i}">${tr.bal ? (lang === "fr" ? "Équilibré" : "Balanced") : (lang === "fr" ? "Déséquilibré" : "Unbalanced")}, ${lang === "fr" ? "profondeur" : "depth"} ${tr.d} · ${(tr.bal ? 2 ** tr.d : tr.d + 1).toLocaleString(lang)} ${lang === "fr" ? "signatures à état" : "stateful signatures"}</option>`).join("");
+}
+$("depth").onchange = () => { $("ctr").value = 0; lost = false; shrincs(); };
+$("ctr").oninput = shrincs;
+$("lose").onclick = () => { lost = true; shrincs(); };
+$("reset").onclick = () => { lost = false; $("ctr").value = 0; shrincs(); };
+
+// --- Hybrids
+const KEYS = [
+  { nm: { en: "Taproot key (today)", fr: "Clé Taproot (aujourd'hui)" }, sch: ["secp"], exposed: true },
+  { nm: { en: "P-521 leaf 0xc4", fr: "Feuille P-521 0xc4" }, sch: ["p521"], trip: true },
+  { nm: { en: "SHRINCS key 0x01", fr: "Clé SHRINCS 0x01" }, sch: ["shr"] },
+  { nm: { en: "Hybrid 0x03", fr: "Hybride 0x03" }, sch: ["p521", "shr"] },
+  { nm: { en: "Hybrid 0x07", fr: "Hybride 0x07" }, sch: ["secp", "p521", "shr"] },
+];
+const NAMES = { secp: "secp256k1", p521: "P-521", shr: "SHRINCS" };
+function hyb() {
+  const br = { secp: $("b_secp").checked, p521: $("b_p521").checked, shr: $("b_shr").checked };
+  $("keys").innerHTML = KEYS.map(k => {
+    let lostK = k.sch.every(s => br[s]), shut = false, why = k.exposed ? (lang === "fr" ? " · clé visible dès la création" : " · key visible from creation") : "";
+    if (lostK && k.trip) { lostK = false; shut = true; why = lang === "fr" ? " · le Tripwire coupe cette feuille dès qu'on le dépense" : " · the Tripwire shuts this leaf once it is spent"; }
+    const res = lostK ? (lang === "fr" ? "Falsifiable" : "Forgeable") : shut ? (lang === "fr" ? "Coupée" : "Shut off") : (lang === "fr" ? "Sûre" : "Safe");
+    return `<div class="key"><div class="nm">${k.nm[lang]}</div><div class="res ${lostK ? "lost" : "safe"}">${res}</div>
+      <div class="sch">${k.sch.map(s => NAMES[s]).join(" + ")}${why}</div></div>`;
+  }).join("");
+}
+["b_secp", "b_p521", "b_shr"].forEach(id => $(id).onchange = hyb);
+
+// --- Figures (all from shorproof's own test runs; see the repository README)
+const FIGS = [
+  { v: "771", en: "transactions mined on SHRINCSnet re-validated, 0 rejected", fr: "transactions minées sur SHRINCSnet revalidées, 0 refusée" },
+  { v: "769/769", en: "copies with one signature byte changed, all rejected", fr: "copies avec un octet de signature modifié, toutes refusées" },
+  { v: "265/265", en: "SHRINCSnet test vectors agree (SHRINCS, P-521, spends, hybrids)", fr: "vecteurs de test SHRINCSnet en accord (SHRINCS, P-521, dépenses, hybrides)" },
+  { v: "8 M", en: "cases compared with Bitcoin Core's interpreter, 0 mismatches", fr: "cas comparés à l'interpréteur de Bitcoin Core, 0 divergence" },
+  { v: "34 M", en: "fuzzing runs, no crash and no false acceptance", fr: "essais de fuzzing, aucun plantage ni fausse acceptation" },
+  { v: "224", en: "tests of the Floresta node pass with shorproof inside, mainnet blocks included", fr: "tests du nœud Floresta passent avec shorproof dedans, blocs mainnet compris" },
+];
+function figs() { $("figs").innerHTML = FIGS.map(f => `<div class="fig"><div class="big">${f.v}</div><p>${f[lang]}</p></div>`).join(""); }
+
+function apply() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-k]").forEach(el => el.textContent = t(el.dataset.k));
+  document.querySelectorAll(".lang button").forEach(b => b.classList.toggle("on", b.dataset.l === lang));
+  const d = $("depth").value; fillTrees(); $("depth").value = d || 1;
+  hero(); tree(); shrincs(); hyb(); figs();
+}
+document.querySelectorAll(".lang button").forEach(b => b.onclick = () => { lang = b.dataset.l; try { localStorage.setItem("shorproof_demo_lang", lang); } catch (_) {} apply(); });
+fillTrees(); $("depth").value = 1; $("ctr").value = 3;
+apply();
+}
+</script>
+</body>
+</html>

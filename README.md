@@ -30,6 +30,12 @@ Bitcoin Core.
 **Install:** see [INSTALL.md](INSTALL.md) (one command: `./scripts/install.sh`).
 AI agents working on this repository: read [AGENTS.md](AGENTS.md) first.
 
+**New to this?** [`docs/demo/index.html`](docs/demo/index.html) is an
+interactive explainer, in English and French, with no keys and no server. Open
+the file in a browser. It shows what Shor's algorithm can attack, how a P2MR
+tree hides its unused scripts, how SHRINCS signature sizes change as a key is
+used, how hybrid keys hold up when a scheme breaks, and what the Tripwire does.
+
 ## What a quantum-safe output looks like
 
 One P2MR output, several leaves, nothing exposed until spend:
@@ -375,7 +381,9 @@ SHRINCSnet signet.
 CTV et CSFS sont aussi présents. Chaque règle s'active séparément dans
 `[forks]`, et tout est désactivé par défaut. Installation : voir
 [INSTALL.md](INSTALL.md). Interface graphique : `shorproof ui`, puis ouvre
-le lien affiché dans ton navigateur.
+le lien affiché dans ton navigateur. Pour comprendre sans rien installer : ouvre
+[`docs/demo/index.html`](docs/demo/index.html) dans un navigateur (page
+interactive en français et en anglais).
 
 **Fiabilité.** Le SHRINCS de Shorproof reproduit **à l'octet près** les
 fichiers de test officiels. Il passe tous les vecteurs de Core, des BIP et
