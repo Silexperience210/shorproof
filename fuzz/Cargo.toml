@@ -34,6 +34,20 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "p521_mutate"
+path = "fuzz_targets/p521_mutate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shrincsnet_dialect"
+path = "fuzz_targets/shrincsnet_dialect.rs"
+test = false
+doc = false
+bench = false
+
 # Separate workspace: the fuzzers need nightly and libFuzzer.
 [workspace]
 members = ["."]

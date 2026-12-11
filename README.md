@@ -148,6 +148,15 @@ and 0 property violations:
     0xc2 unknown. This is the soft-fork property (3.8 million runs; the
     corpus holds valid spends at every level).
 
+Two more cover the SHRINCSnet code, with no crash and no violation:
+
+* `p521_mutate`: P-521 Schnorr signatures, arbitrary or edited; only the
+  untouched one verifies (549,000 runs).
+* `shrincsnet_dialect`: random 0xc2/0xc4 scripts over every key type (valid,
+  malformed, unknown), with real SHRINCS, hybrid and P-521 signatures.
+  Policy ⊆ consensus; the Tripwire only blocks 0xc4 spends and never makes
+  anything valid (620,000 runs).
+
 Run them with `cargo +nightly fuzz run -O -s none <target>`. The seeds come
 from `cargo run --release --example fuzz_seeds`.
 
