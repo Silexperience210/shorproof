@@ -672,6 +672,13 @@ fn api_verify(v: &Value) -> Result<Value, String> {
         .collect();
     let (ok, error) = match shorproof::check_transaction(&tx) {
         Err(e) => (false, Some(format!("CheckTransaction: {e:?}"))),
+        // SHRINCSnet's relay rules (standardness) with its policy flags.
+        Ok(()) if policy && c.forks.shrincsnet => {
+            match shorproof::policy::check(&tx, &spent, h >= c.activation.shrincsnet, false) {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(format!("non-standard: {e}"))),
+            }
+        }
         Ok(()) => match shorproof::verify_transaction(&tx, &spent, f) {
             Ok(()) => (true, None),
             Err(e) => (false, Some(e.to_string())),

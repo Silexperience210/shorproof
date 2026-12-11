@@ -27,14 +27,18 @@
     clippy::implicit_saturating_sub
 )]
 
+pub mod chain;
+pub mod ct;
 pub mod ctv;
 pub mod error;
 pub mod flags;
 pub mod forks;
 pub mod interpreter;
+pub mod node;
 pub mod opcodes;
 pub mod p2mr;
 pub mod p521;
+pub mod policy;
 pub mod script;
 pub mod shrincs;
 pub mod shrincs_signer;

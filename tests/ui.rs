@@ -219,6 +219,17 @@ fn ui_end_to_end() {
     );
     assert_eq!((st, v["ok"].as_bool()), (200, Some(true)), "{v}");
     assert_eq!(v["inputs"][0]["type"], "p2mr");
+    // Relayed on SHRINCSnet, so standard under its relay policy too.
+    let (_, v) = api(
+        &s,
+        "verify",
+        json!({"tx": t["tx"], "prevouts": prevouts, "preset": "shrincsnet", "policy": true, "height": 1483}),
+    );
+    assert_eq!(
+        (v["ok"].as_bool(), v["mode"].as_str()),
+        (Some(true), Some("policy")),
+        "{v}"
+    );
     let mut bad = t["tx"].as_str().unwrap().to_string();
     let i = bad.len() - 200;
     bad.replace_range(i..i + 2, if &bad[i..i + 2] == "00" { "01" } else { "00" });

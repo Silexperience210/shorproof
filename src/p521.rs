@@ -10,8 +10,9 @@
 //! (no reduction: `n > 2^512`); `R = s*G - e*P`; fail if `R` is infinity, has
 //! odd Y, or `x(R) != r`.
 //!
-//! Curve arithmetic comes from RustCrypto's `p521` crate. Signing is test-only
-//! (not constant time, ad-hoc deterministic nonce).
+//! Curve arithmetic comes from RustCrypto's `p521` crate. The signer uses a
+//! deterministic nonce and is constant time (see [`sign`]); like the rest of
+//! this crate it is not audited: test networks only.
 
 use bitcoin::hashes::{Hash, HashEngine, sha512};
 use p521::elliptic_curve::Group;
@@ -106,35 +107,74 @@ pub fn pubkey(seckey: &[u8; 66]) -> Option<[u8; 66]> {
     Some(out)
 }
 
-/// **Test-only** signer: BIP-340 shape with a deterministic nonce derived from
-/// the secret key and message. Not constant time.
+/// The signer: BIP-340 shape with a deterministic nonce derived from the
+/// secret key and message.
+///
+/// Constant time with respect to the secret key and the nonce: no branch or
+/// memory access depends on them, except the two facts declassified with
+/// [`crate::ct::declassify`] (the key is valid, the derived nonce is below
+/// `n`, which fails with probability ~2^-261). `examples/ctime.rs` checks this
+/// under valgrind. Copies of secrets made here are wiped before returning.
 pub fn sign(seckey: &[u8; 66], msg: &[u8]) -> Option<[u8; SIGNATURE_SIZE]> {
-    let d0 = scalar_from_repr(seckey).filter(|d| !bool::from(d.is_zero()))?;
+    use crate::ct::{declassify, declassify_value};
+    use p521::elliptic_curve::subtle::ConditionallySelectable;
+    use p521::elliptic_curve::zeroize::Zeroize;
+
+    let d0 = <Scalar as PrimeField>::from_repr(field_bytes(seckey));
+    let valid = d0.is_some() & !d0.unwrap_or(Scalar::ZERO).is_zero();
+    declassify_value(&valid);
+    if !bool::from(valid) {
+        return None;
+    }
+    let mut d0 = d0.unwrap_or(Scalar::ZERO);
     let pt = ProjectivePoint::mul_by_generator(&d0).to_affine();
-    let d = if bool::from(pt.y_is_odd()) { -d0 } else { d0 };
+    let mut d = Scalar::conditional_select(&d0, &-d0, pt.y_is_odd());
     let px = pt.x();
-    let mut k0 = None;
+    declassify(&px); // the public key
+    let mut db = d.to_bytes();
+    let mut k0 = Scalar::ZERO;
+    let mut found = false;
     for ctr in 0u8..=255 {
-        let h1 = tagged_hash("P521Schnorr/nonce", &[&d.to_bytes(), &px, msg, &[ctr]]);
-        let h2 = tagged_hash("P521Schnorr/nonce2", &[&d.to_bytes(), &px, msg, &[ctr]]);
+        let mut h1 = tagged_hash("P521Schnorr/nonce", &[&db, &px, msg, &[ctr]]);
+        let mut h2 = tagged_hash("P521Schnorr/nonce2", &[&db, &px, msg, &[ctr]]);
         let mut b = [0u8; 66];
         b[..64].copy_from_slice(&h1);
         b[64..].copy_from_slice(&h2[..2]);
-        b[0] &= 0x01; // below 2^521; retry in the (rare) case it is >= n
-        if let Some(k) = scalar_from_repr(&b).filter(|k| !bool::from(k.is_zero())) {
-            k0 = Some(k);
+        b[0] &= 0x01; // below 2^521; retry in the (~2^-261) case it is >= n
+        let k = <Scalar as PrimeField>::from_repr(field_bytes(&b));
+        let ok = k.is_some() & !k.unwrap_or(Scalar::ZERO).is_zero();
+        h1.zeroize();
+        h2.zeroize();
+        b.zeroize();
+        declassify_value(&ok);
+        if bool::from(ok) {
+            k0 = k.unwrap_or(Scalar::ZERO);
+            found = true;
             break;
         }
     }
-    let k0 = k0?;
+    for x in db.iter_mut() {
+        *x = 0;
+    }
+    core::hint::black_box(&db);
+    if !found {
+        d0.zeroize();
+        d.zeroize();
+        return None;
+    }
     let rp = ProjectivePoint::mul_by_generator(&k0).to_affine();
-    let k = if bool::from(rp.y_is_odd()) { -k0 } else { k0 };
+    let mut k = Scalar::conditional_select(&k0, &-k0, rp.y_is_odd());
     let rx = rp.x();
+    declassify(&rx); // part of the signature
     let e = challenge(&rx, &px, msg);
     let s = k + e * d;
     let mut sig = [0u8; SIGNATURE_SIZE];
     sig[..66].copy_from_slice(&rx);
     sig[66..].copy_from_slice(&s.to_bytes());
+    declassify(&sig);
+    for x in [&mut d0, &mut d, &mut k0, &mut k] {
+        x.zeroize();
+    }
     Some(sig)
 }
 

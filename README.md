@@ -85,9 +85,13 @@ prototype that SeedSigner, ZeusLN and other wallets already sign for.
 | Tripwire key, derived independently | identical |
 | **Transactions mined on SHRINCSnet** (5 blocks sampled across the chain, up to height 1,483): 766 PQC-leaf and 3 P-521-leaf inputs | **771 accepted, 0 rejected** |
 | The same transactions with one signature byte changed | 769/769 rejected |
+| **The whole SHRINCSnet chain**, genesis to height 1,768 (1.53 GB), as a node checks it: proof of work, the signer's signature, UTXO set, all 462,892 inputs (444,680 PQC-leaf and 8,591 ECC-leaf P2MR spends) | **every block valid**, same tip as mempool.shrincsnet.com, 30 s |
+| Every one of those 462,314 mined transactions through SHRINCSnet's relay policy (`shorproof::policy`) | **all standard** |
 
 31 of those mined transactions are kept in `tests/data/shrincsnet/` as a
-regression test. `examples/verify_blocks.rs` re-checks a fresh sample.
+regression test, and so are its first 556 blocks (`chain-0-555.blk`).
+`examples/verify_blocks.rs` re-checks a fresh sample, `examples/replay_chain.rs`
+a whole chain file, `examples/policy_scan.rs` the relay policy.
 
 P-521 Schnorr follows SHRINCSnet's spec: BIP-340 carried over, with 66-byte
 keys, 132-byte signatures and SHA-512 tagged hashes. It is built on
@@ -115,6 +119,70 @@ Where the dialects differ:
   0x02 P-521, 0x04 secp256k1). In the CHECKSIGMUX draft, 0x02 is secp256k1
   Schnorr. The two cannot both define 0xc2, so the config refuses
   `shrincsnet` together with `checksigmux`.
+
+## A validating SHRINCSnet node
+
+`shorproof node` follows SHRINCSnet over the Bitcoin P2P protocol and checks
+every block with shorproof's own code (`src/chain/`, a port of Core's
+`CheckBlock`, `ContextualCheckBlock` and `ConnectBlock`):
+
+* proof of work, difficulty retargets, timestamps, block version;
+* the block signer's signature (BIP325 signet challenge);
+* merkle root (with the CVE-2012-2459 check), witness commitment, weight,
+  sigops;
+* every transaction against the node's own UTXO set: amounts, coinbase
+  maturity, BIP30, BIP34, absolute and relative lock times (BIP68);
+* every script, with P2MR in the SHRINCSnet dialect;
+* **the Tripwire.** When a block spends the Tripwire output, the node prints
+  an alert and rejects ECC-leaf (0xc4) spends from the next block on, as
+  SHRINCSnet's Core does. Undoing that block (reorganisation) re-enables
+  them.
+
+```
+$ shorproof node
+shorproof node: shrincsnet (test network only), data in ~/.shorproof/shrincsnet
+connected to …:38333
+block 500 00000123…  (1 txs, 0 P2MR inputs)
+…
+```
+
+The valid chain goes to `~/.shorproof/shrincsnet/blocks.dat` (Core's block
+file layout); `status.json` next to it holds the height, tip, sync state and
+Tripwire state. Restarting reloads it in about 4 s. Options:
+
+* `--connect HOST:PORT`: another peer, e.g. your own SHRINCSnet Core node;
+* `--import FILE`: validate block files, e.g. a Core node's
+  `blocks/blk00000.dat` (its `xor.dat` key is applied);
+* `--reverify`: re-run the scripts of stored blocks;
+* `--exit-when-synced`, `--offline`.
+
+It handles reorganisations up to 288 blocks deep and talks to one peer at a
+time. It does not relay transactions, serve blocks, keep a mempool or a
+wallet. Tests (`tests/chain.rs`, `tests/node.rs`): the real first 556 blocks,
+one test per consensus rule, the Tripwire, a P2P sync against a mock peer
+that replays real blocks, a restart, a reorganisation and an invalid block.
+19 bugs injected on purpose (15 in block validation, 4 in the node) were all
+caught.
+
+**Not yet run against the live network.** The machine that built it cannot
+open P2P connections, so the whole chain was checked by importing it (table
+above). The first live `shorproof node` run is yours; please report any
+rejected block.
+
+Floresta, the other way to run shorproof in a node (below), downloads blocks
+only from Utreexo peers, and SHRINCSnet has none.
+
+## Relay policy
+
+`shorproof::policy` ports SHRINCSnet's standardness rules: P2MR outputs are
+standard, a P2MR spend must not carry an annex, ECC-leaf witness items are at
+most 197 bytes, and the script flags gain P2MR (and `P2MR_ECC_DISABLED` once
+the Tripwire is tripped). Around them it ports Core's `IsStandardTx`,
+`ValidateInputsStandardness`, `IsWitnessStandard`, the sigops limit and the
+dust rules. `shorproof verify --policy` with `shrincsnet = true`, and the
+interface's policy box, use it. Fees, TRUC, packages and RBF are mempool
+rules and are not ported. `tests/policy.rs` checks each rejection, each time
+on a transaction that consensus accepts; 7 injected bugs were caught.
 
 ## Post-quantum `OP_CHECKSIGFROMSTACK` (experimental proposal)
 
@@ -180,6 +248,16 @@ notice. All of them were caught:
 * 5 in P2MR
 * 8 in CTV/CSFS
 * 3 in sighash
+* 15 in block validation, 4 in the node, 7 in relay policy (see above)
+
+**Constant-time signers.** `examples/ctime.rs` runs SHRINCS key generation and
+signing (stateful and stateless) and P-521 signing under valgrind, with the
+secret keys marked as undefined memory. Memcheck then reports any branch or
+memory access that depends on a secret; it reports none (CI job `ctime`). Only
+values a signature publishes are declassified (`src/ct.rs`). An injected
+branch on the nonce's parity is caught. This is libsecp256k1's method; it
+checks the code this compiler produces for x86-64, not every target. Copies of
+secret keys made while signing are wiped.
 
 **Coverage-guided fuzzing (libFuzzer, `fuzz/`).** Three targets, 0 crashes
 and 0 property violations:
@@ -225,9 +303,10 @@ keeps Floresta's 32-bit flags and refuses a config that enables `csfs_pq`.
 
 **Inside a real node.** `integrations/floresta/` patches
 [Floresta](https://github.com/vinteumorg/Floresta) (Rust, Utreexo) to use
-shorproof for script validation. All 224 floresta-chain tests pass, including
+shorproof for script validation. All 225 floresta-chain tests pass, including
 full validation of **mainnet blocks 866,342 (7,972 inputs) and 367,891
-(20,817 inputs)**.
+(20,817 inputs)**. Script flags are 64 bits wide there, so `csfs_pq` is
+enforced inside Floresta too (a test checks it).
 
 ## Design choices and open questions
 
@@ -319,13 +398,19 @@ SHRINCS spec's "On Managing State" requires:
   signers from using it at once.
 
 A plain file cannot stop someone from restoring an old backup or copying it
-to another machine. The spec forbids both, so don't. None of this is constant
-time or audited.
+to another machine. The spec forbids both, so don't. Signing is constant time
+(checked under valgrind, see "How it is checked"); none of it is audited.
+
+Blocks and relay: `shorproof::chain::Chain` validates and connects blocks of a
+signet such as `chain::Params::shrincsnet()`; `shorproof::policy::check`
+applies SHRINCSnet's relay rules to a transaction; `shorproof::node::run`
+runs the P2P node.
 
 ### CLI
 
 ```
 $ shorproof ui                                  # graphical interface in your browser
+$ shorproof node                                # validating SHRINCSnet node (P2P)
 $ shorproof shrincs-keygen --depth 8 --key-out k.key --state k.state   # EXPERIMENTAL post-quantum key + c2 leaf + state file
 $ shorproof shrincs-sign --key k.key --state k.state --msg <hex>   # stateful while it is safe, then stateless
 $ shorproof p2mr --hrp bcrt c2:<leaf-hex> c4:<leaf-hex> <c0-leaf-hex>…   # P2MR address + control blocks
@@ -350,21 +435,15 @@ argument at 128 KiB, so a transaction over about 64 kB cannot be passed as
 
 ## Known limits and next steps
 
-* **Not reviewed, not audited.** Signing code (SHRINCS, P-521) is not
-  constant time; the P-521 signer is test-only.
+* **Not reviewed, not audited.** The signers are constant time on the
+  valgrind check above, which is not an audit.
 * **Drafts move.** The SHRINCSnet dialect follows `shrincsnet/bitcoin-dev`
   @ `d8b7845`; CHECKSIGMUX follows the pqc-workgroup drafts @ `81bcdb2`;
   SHRINCS follows the draft @ `4a01ad5`. Any of them may change.
-* **Script rules only.** Witness-size standardness (`IsWitnessStandard`-style
-  rules, e.g. SHRINCSnet's 197-byte ECC element limit) is node policy and is
-  not implemented here.
-* **Tripwire.** shorproof provides the `P2MR_ECC_DISABLED` flag and the
-  Tripwire output (`p2mr::shrincsnet_tripwire_script_pubkey`). Watching the
-  chain for the Tripwire spend is the node's job.
-* **Live signet sync.** Running Floresta + shorproof as a full SHRINCSnet
-  node (custom signet challenge, P2P) has not been tried yet. Transactions
-  from its chain are validated offline (above).
-* **Floresta + `csfs_pq`.** Not wired in: Floresta threads 32-bit flags.
+* **The node** has not run against the live network yet (see above). It uses
+  one peer at a time, relays nothing, and cannot undo more than 288 blocks.
+* **Mempool rules** beyond standardness (fees, TRUC, packages, RBF) are not
+  ported.
 * **Upstreaming.** The CHECKSIGMUX vectors could be offered to the
   pqc-workgroup drafts once the SHRINCS flag byte and cost are settled there.
 
@@ -373,8 +452,8 @@ argument at 128 KiB, so a transaction over about 64 kB cannot be passed as
 MIT. The interpreter is a port of Bitcoin Core (MIT, © The Bitcoin Core
 developers). Test vectors are from Bitcoin Core, bitcoin/bips, Bitcoin
 Inquisition, the SHRINCS repository and shrincsnet/bitcoin-dev (MIT);
-`tests/data/shrincsnet/mined_sample.json` holds transactions mined on the
-SHRINCSnet signet.
+`tests/data/shrincsnet/mined_sample.json` and `chain-0-555.blk` hold
+transactions and blocks mined on the SHRINCSnet signet.
 
 ---
 
@@ -395,7 +474,10 @@ SHRINCSnet signet.
 CTV et CSFS sont aussi présents. Chaque règle s'active séparément dans
 `[forks]`, et tout est désactivé par défaut. Installation : voir
 [INSTALL.md](INSTALL.md). Interface graphique : `shorproof ui`, puis ouvre
-le lien affiché dans ton navigateur. Pour comprendre sans rien installer : ouvre
+le lien affiché dans ton navigateur. **Nœud SHRINCSnet** : `shorproof node`
+télécharge et vérifie chaque bloc du réseau (signature du signataire, UTXO,
+scripts, Tripwire). Il a validé toute la chaîne, du bloc 0 au bloc 1 768. Pour
+comprendre sans rien installer : ouvre
 [`docs/demo/index.html`](docs/demo/index.html) dans un navigateur (page
 interactive en français et en anglais).
 
@@ -405,6 +487,9 @@ d'Inquisition. Comparé à l'interpréteur de Core sur des millions de cas, il
 n'a montré aucune divergence. Enfin, il valide des blocs mainnet complets
 dans Floresta.
 
+Les signatures SHRINCS et P-521 sont en **temps constant**, ce que vérifie
+valgrind.
+
 **Limites.** L'octet de schéma de SHRINCS (0x01) et son coût sont des choix
-expérimentaux, en attendant un BIP. À utiliser uniquement sur regtest ou
-signet.
+expérimentaux, en attendant un BIP. Le nœud n'a pas encore tourné sur le
+réseau en direct. À utiliser uniquement sur regtest ou signet.

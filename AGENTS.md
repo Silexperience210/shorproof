@@ -7,8 +7,10 @@ Read this before changing anything. Humans: see README.md and INSTALL.md.
 A Rust Bitcoin script engine, a port of Bitcoin Core's interpreter. It adds
 post-quantum soft forks, each behind a `[forks]` switch: P2MR (BIP 360),
 SHRINCS, P-521, the CHECKSIGMUX and SHRINCSnet dialects, an experimental
-post-quantum CSFS, plus CTV and CSFS. It is **consensus code**: a wrong
-answer can split a node from the network or make coins stealable.
+post-quantum CSFS, plus CTV and CSFS. On top of it: block validation and a
+P2P node for SHRINCSnet (`chain`, `node`), and SHRINCSnet's relay policy
+(`policy`). It is **consensus code**: a wrong answer can split a node from the
+network or make coins stealable.
 
 ## Hard rules
 
@@ -43,6 +45,10 @@ cargo fmt --check
 cargo +1.85 build --release --all-targets        # MSRV; do not raise it without asking
 (cd diff && cargo clippy)                         # differential fuzzer against libbitcoinconsensus
 (cd fuzz && cargo +nightly fuzz build -O -s none) # fuzz targets still compile
+# signers stay constant time (needs valgrind; CI job `ctime` runs it):
+RUSTFLAGS="--cfg shorproof_ctime" CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+  cargo build --release --example ctime --target-dir target/ctime \
+  && valgrind --error-exitcode=42 target/ctime/release/examples/ctime
 ```
 
 Other commands:
@@ -51,6 +57,9 @@ Other commands:
   `SHORPROOF_REGEN_VECTORS=1 cargo test --release --test checksigmux_vectors`
 * Benchmarks: `cargo run --release --example shrincs_bench`
 * Live-chain check: `python3 scripts/fetch_shrincsnet_sample.py s.json && cargo run --release --example verify_blocks -- s.json shrincsnet`
+* Whole chain from a block file (`blk*.dat` layout): `cargo run --release --features parallel --example replay_chain -- FILE`
+  (or `shorproof node --import FILE --offline`); relay policy on every
+  mined transaction: `--example policy_scan -- FILE`.
 * Differential fuzzing against Core: `(cd diff && cargo run --release -- random 300000)`.
   It must report 0 mismatches.
 
@@ -69,6 +78,10 @@ Other commands:
 | `fuzz/`, `diff/` | coverage fuzzers; differential fuzzer against Core |
 | `integrations/floresta/` | patch making Floresta use shorproof |
 | `src/ui/` | `shorproof ui`: local HTTP server (`mod.rs`, std only) + embedded page (`index.html`, FR/EN); tested by `tests/ui.rs` |
+| `src/chain/` | block validation for P2MR signets (Core's `CheckBlock`/`ContextualCheckBlock`/`ConnectBlock`), UTXO set, Tripwire, undo; `pow.rs` (retarget), `signet.rs` (BIP325), `sigops.rs`; tested by `tests/chain.rs` |
+| `src/node.rs` | `shorproof node`: P2P client, header tree, reorgs, `blocks.dat` + `status.json`; tested by `tests/node.rs` (mock peer in `tests/common/`) |
+| `src/policy.rs` | SHRINCSnet relay policy (standardness); tested by `tests/policy.rs` |
+| `src/ct.rs`, `examples/ctime.rs` | constant-time annotations and the valgrind check |
 
 ## Invariants that are easy to break
 
@@ -80,8 +93,9 @@ Other commands:
   accepted without them.
 * The `p521` crate stays at 0.13. Version 0.14 needs Rust 1.87 and would
   break the MSRV and Floresta.
-* The Floresta patch passes 32-bit flags. Rules above bit 31 (`csfs_pq`)
-  are refused there.
+* The Floresta patch passes 64-bit flags (`ScriptFlags`), so rules above
+  bit 31 (`csfs_pq`) reach shorproof; keep Floresta's sigop accounting on
+  the low bits.
 * `shorproof ui`:
   * it binds to 127.0.0.1 by default;
   * every API call checks the start-up token;
@@ -90,6 +104,16 @@ Other commands:
   * no external scripts, fonts or CDNs (the CSP forbids them);
   * strings are translated client-side, so new text needs both `en` and
     `fr`.
+* `chain` follows SHRINCSnet's Core (`d8b7845`): reject reasons are Core's
+  strings, and the order of checks matters (context-free before UTXO, scripts
+  last). The real-chain fixture `tests/data/shrincsnet/chain-0-555.blk` must
+  stay valid.
+* The node never connects a block it has not fully validated, and
+  `blocks.dat` only ever holds the active chain (it is truncated on
+  reorganisations).
+* Signers (`shrincs::sign`, `p521::sign`) stay constant time: no branch or
+  memory index on secret data. Declassify (`ct::declassify`) only values that
+  the signature publishes, right where they become public.
 * Every new consensus rule needs:
   * a test that it fails without the rule;
   * a mutation check: inject a bug and confirm a test catches it;
@@ -116,10 +140,11 @@ moves, update deliberately: re-run its vectors, write down what changed.
 
 ## Open work (good next tasks)
 
-1. Sync Floresta + shorproof as a full SHRINCSnet node: custom signet
-   challenge, P2MR activation config, Tripwire watching.
-2. Node-policy rules outside script flags, e.g. SHRINCSnet's
-   witness-element limits.
-3. Wire 64-bit flags (`csfs_pq`) into the Floresta patch.
+1. Run `shorproof node` against the live network and fix whatever it
+   rejects (the build machine has no P2P access; the whole chain was only
+   checked by import).
+2. Several peers at once, and serving headers/blocks to others.
+3. Mempool rules beyond standardness (fees, TRUC, packages, RBF), if the
+   node ever relays transactions.
 4. Follow the drafts: a SHRINCS flag byte and cost from a BIP, and the
    CHECKSIGMUX vs SHRINCSnet key types.

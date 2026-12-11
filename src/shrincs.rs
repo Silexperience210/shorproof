@@ -8,9 +8,9 @@
 //! SHA-256 fingerprints against the ones committed upstream, so this code is
 //! bit-for-bit identical to the reference.
 //!
-//! **Not constant time and not audited.** Signing is provided to build test
-//! transactions; a real signer must also manage SHRINCS state (see the
-//! specification's "On Managing State").
+//! **Not audited.** Signing is constant time with respect to the secret key
+//! (see [`sign`]). A signer must also manage SHRINCS state (see the
+//! specification's "On Managing State" and [`crate::shrincs_signer`]).
 
 use bitcoin::hashes::{Hash, HashEngine, sha256};
 
@@ -539,6 +539,7 @@ fn hypertree_sign(c: &Ctx, message: &N16, sk_seed: &N16, mut tree: u64, mut leaf
     let mut msg = *message;
     for j in 0..SPHX_LAYER_COUNT as u8 {
         let layer_sig = xmss_sign(c, &msg, sk_seed, leaf, j, tree);
+        crate::ct::declassify(&layer_sig); // published in the signature
         msg = xmss_pubkey_from_sig(c, leaf, &layer_sig, &msg, j, tree);
         leaf = (tree % (1 << SPHX_XMSS_HEIGHT)) as u32;
         tree >>= SPHX_XMSS_HEIGHT;
@@ -792,8 +793,10 @@ fn slh_dsa_sign(
     m.extend_from_slice(message);
     let opt = opt_rand.unwrap_or(&c.pk_seed);
     let r = prf_msg_sl(sk_prf, opt, &m);
+    crate::ct::declassify(&r); // the signature's randomizer R is public
     let (fd, tree, leaf) = slh_dsa_digest_message(&r, &c.pk_seed, sl_root, &m);
     let fors_sig = fors_sign(c, &fd, sk_seed, 0, tree, leaf);
+    crate::ct::declassify(&fors_sig); // published in the signature
     let fors_pk = fors_pubkey_from_sig(c, &fors_sig, &fd, 0, tree, leaf);
     let ht = hypertree_sign(c, &fors_pk, sk_seed, tree, leaf);
     let mut sig = r.to_vec();
@@ -889,8 +892,29 @@ pub fn sf_leaf_select(sf_structure: [u8; 2], state_ctr: Option<u64>) -> Option<(
     None
 }
 
+/// The secret parts of a secret key, wiped when dropped.
+struct Secrets {
+    seed: N16,
+    prf: N16,
+}
+
+impl Drop for Secrets {
+    fn drop(&mut self) {
+        use p521::elliptic_curve::zeroize::Zeroize;
+        self.seed.zeroize();
+        self.prf.zeroize();
+    }
+}
+
 /// `shrincs_sign`. `state_ctr = None` signs statelessly (5777 bytes); otherwise
 /// the caller must guarantee the counter is never reused.
+///
+/// Constant time with respect to the secret key: branches and memory
+/// accesses depend only on public data (the message, the counter, and the
+/// randomizer that the signature publishes, declassified with
+/// [`crate::ct::declassify`]). `examples/ctime.rs` checks this under
+/// valgrind. The copies of the secret seeds made here are wiped; the hash
+/// chain values computed from them are not.
 pub fn sign(
     message: &[u8],
     ctx: &[u8],
@@ -901,8 +925,11 @@ pub fn sign(
     if ctx.len() > 255 {
         return Err(Error::ContextTooLong);
     }
-    let sk_seed: N16 = sk[0..16].try_into().unwrap();
-    let sk_prf: N16 = sk[16..32].try_into().unwrap();
+    let secrets = Secrets {
+        seed: sk[0..16].try_into().unwrap(),
+        prf: sk[16..32].try_into().unwrap(),
+    };
+    let (sk_seed, sk_prf) = (&secrets.seed, &secrets.prf);
     let pk_seed: N16 = sk[32..48].try_into().unwrap();
     let sl_root: N16 = sk[48..64].try_into().unwrap();
     let structure = [sk[64], sk[65]];
@@ -917,8 +944,8 @@ pub fn sign(
             &c,
             &[&sf_root, message],
             ctx,
-            &sk_seed,
-            &sk_prf,
+            sk_seed,
+            sk_prf,
             &sl_root,
             opt_rand,
         ));
@@ -927,12 +954,13 @@ pub fn sign(
 
     let prefix = ctx_prefix(ctx);
     let bound: [&[u8]; 3] = [&prefix, &sl_root, message];
-    let r = prf_msg_sf(&sk_prf, &pk_seed, leaf_height, leaf_index, &bound);
+    let r = prf_msg_sf(sk_prf, &pk_seed, leaf_height, leaf_index, &bound);
+    crate::ct::declassify(&r); // the signature's randomizer is public
     let digest = h_msg_sf(&r, &pk_seed, &sf_root, leaf_height, leaf_index, &bound);
     let fx = fxmss_sign(
         &c,
         &digest,
-        &sk_seed,
+        sk_seed,
         leaf_index,
         leaf_height,
         structure[0],

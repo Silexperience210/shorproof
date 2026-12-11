@@ -1,6 +1,6 @@
 [package]
 name = "shorproof"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "Quantum-protection Bitcoin script engine (port of Bitcoin Core): P2MR, CHECKSIGMUX and SHRINCS post-quantum signatures, plus CTV and CSFS, as [forks] switches"
 license = "MIT"
@@ -32,3 +32,7 @@ opt-level = 3
 
 [profile.test]
 opt-level = 2
+
+[lints.rust]
+# `--cfg shorproof_ctime`: valgrind constant-time check (examples/ctime.rs).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(shorproof_ctime)"] }

@@ -12,6 +12,8 @@
 //! shorproof shrincs-sign --key KEYFILE --state FILE (--msg <hex> | --msg-file FILE)
 //!              [--ctx <hex> | --ctx-file FILE]
 //! shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR] [--token-file FILE]
+//! shorproof node [--connect HOST:PORT]... [--data-dir DIR] [--import FILE]...
+//!              [--reverify] [--exit-when-synced] [--offline]
 //! ```
 //!
 //! Large or secret inputs do not have to go on the command line (Linux caps
@@ -53,6 +55,11 @@ USAGE:
                    [--ctx <hex> | --ctx-file FILE]  (signs, managing the state counter)
 
   shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR] [--token-file FILE]  (local web interface in your browser)
+  shorproof node [--connect HOST:PORT]... [--data-dir DIR] [--import FILE]...
+                   [--reverify] [--exit-when-synced] [--offline]
+                   (validating SHRINCSnet node: downloads and checks every block;
+                    default peer shrincsnet.com:38333, data in ~/.shorproof/shrincsnet;
+                    --import reads blk*.dat files, e.g. from a SHRINCSnet Core node)
 
 FILES AND STANDARD INPUT:
   Every --...-file option reads FILE, or standard input when FILE is '-'.
@@ -439,6 +446,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "ui" => ui::run(&args[1..]),
+        "node" => run_node(&args[1..]),
         "flags" => {
             let o = parse_opts(&args[1..])?;
             println!(
@@ -454,6 +462,20 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             if let Err(e) = shorproof::check_transaction(&tx) {
                 println!("INVALID (CheckTransaction): {e:?}");
                 return Ok(ExitCode::from(1));
+            }
+            if o.policy && o.config.forks.shrincsnet {
+                // SHRINCSnet's relay rules (standardness), then its policy flags.
+                let p2mr = o.height >= o.config.activation.shrincsnet;
+                return Ok(match shorproof::policy::check(&tx, &o.spent, p2mr, false) {
+                    Ok(()) => {
+                        println!("OK ({} input(s), SHRINCSnet relay policy)", tx.input.len());
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        println!("NON-STANDARD: {e}");
+                        ExitCode::from(1)
+                    }
+                });
             }
             let f = if o.policy {
                 o.config.policy_flags(o.height)
@@ -477,6 +499,61 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
         _ => Ok(usage()),
     }
+}
+
+fn run_node(args: &[String]) -> Result<ExitCode, String> {
+    use std::path::PathBuf;
+    let mut cfg = shorproof::node::Config {
+        params: shorproof::chain::Params::shrincsnet(),
+        data_dir: None,
+        peers: Vec::new(),
+        import: Vec::new(),
+        reverify: false,
+        exit_when_synced: false,
+        offline: false,
+    };
+    let mut it = args.iter();
+    let mut data_dir = None;
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or(format!("{a} needs a value"));
+        match a.as_str() {
+            "--connect" => cfg.peers.push(val()?),
+            "--data-dir" => data_dir = Some(PathBuf::from(val()?)),
+            "--import" => cfg.import.push(PathBuf::from(val()?)),
+            "--reverify" => cfg.reverify = true,
+            "--exit-when-synced" => cfg.exit_when_synced = true,
+            "--offline" => cfg.offline = true,
+            _ => return Err(format!("unknown option {a}")),
+        }
+    }
+    let dir = match data_dir {
+        Some(d) => d,
+        None => {
+            let home = std::env::var_os("HOME").ok_or("set --data-dir (no HOME)")?;
+            PathBuf::from(home).join(".shorproof").join("shrincsnet")
+        }
+    };
+    cfg.data_dir = Some(dir);
+    println!(
+        "shorproof node: {} (test network only), data in {}",
+        cfg.params.name,
+        cfg.data_dir.as_ref().unwrap().display()
+    );
+    let s = shorproof::node::run(cfg)?;
+    println!(
+        "height {} tip {}; Tripwire {}",
+        s.height,
+        s.tip,
+        match s.tripwire {
+            Some((h, b)) => format!("TRIPPED at height {h} by {b}"),
+            None => "not tripped".into(),
+        }
+    );
+    Ok(if s.rejected.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 fn main() -> ExitCode {

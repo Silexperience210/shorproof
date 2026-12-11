@@ -3,6 +3,7 @@
 > **En bref (FR)** — Sur Linux ou macOS : `git clone https://github.com/Silexperience210/shorproof && cd shorproof && ./scripts/install.sh`.
 > Le script vérifie Rust et le compilateur C, compile, lance les tests, puis installe la commande `shorproof`.
 > Interface graphique : `shorproof ui`, puis ouvre dans ton navigateur le lien affiché.
+> Nœud SHRINCSnet : `shorproof node` (télécharge et vérifie chaque bloc ; voir « Run a SHRINCSnet node »).
 > Code expérimental : **uniquement regtest ou signet, jamais de vrais fonds.**
 
 ## 1. Requirements
@@ -195,6 +196,53 @@ lines are visible to other users in `ps`.
 state counter lets others forge signatures. If the state file is lost, the
 signer falls back to larger stateless signatures by itself.
 
+### Run a SHRINCSnet node
+
+```sh
+shorproof node                       # syncs from shrincsnet.com:38333, then follows new blocks
+```
+
+It downloads every SHRINCSnet block and checks it: proof of work, the
+signer's signature, every transaction and script, and the Tripwire. Leave it
+running; Ctrl+C stops it, and the next start reloads the chain from
+`~/.shorproof/shrincsnet/blocks.dat` in a few seconds. It needs about 1.6 GB
+of disk (December 2026) and outbound TCP to port 38333.
+
+* `status.json` in the same folder tells scripts where it is:
+  `cat ~/.shorproof/shrincsnet/status.json`.
+* If a block spends the Tripwire output, the node prints
+  `TRIPWIRE TRIPPED …` and refuses 0xc4 (P-521) spends from then on.
+* A rejected block prints `REJECTED block …` with Core's reason, and the
+  node stays on the valid chain. Please report it: either the block or
+  shorproof is wrong.
+* `--connect HOST:PORT` uses another peer, e.g. your own SHRINCSnet Core
+  node (`--connect 127.0.0.1:38333`).
+* `--import ~/.bitcoin/signet/blocks/blk00000.dat` validates a SHRINCSnet
+  Core node's block files without the network (repeat `--import` for each
+  file; the `xor.dat` next to them is applied).
+* `--data-dir DIR` stores the chain elsewhere.
+
+As a service, like the interface above:
+
+```ini
+# ~/.config/systemd/user/shorproof-node.service
+[Unit]
+Description=shorproof node (SHRINCSnet, test network)
+
+[Service]
+ExecStart=%h/.cargo/bin/shorproof node
+Restart=on-failure
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload && systemctl --user enable --now shorproof-node
+journalctl --user -u shorproof-node -f      # its log
+```
+
 ### As a Rust library
 
 ```toml
@@ -208,6 +256,8 @@ shorproof::verify_transaction(&tx, &spent_outputs, cfg.consensus_flags(height))?
 ```
 
 ## 7. Re-check real SHRINCSnet transactions yourself
+
+The node above does it for every block. Without it:
 
 ```sh
 python3 scripts/fetch_shrincsnet_sample.py sample.json      # ~6000 txs from the public explorer
@@ -230,7 +280,9 @@ short:
 cargo test -p floresta-chain --no-default-features --features shorproof,flat-chainstore,test-utils --release
 ```
 
-All 224 tests should pass. `csfs_pq` is not supported there yet.
+All 225 tests should pass, including one that enforces `csfs_pq` through
+Floresta. Floresta syncs only from Utreexo peers, which SHRINCSnet does not
+have: to follow SHRINCSnet, use `shorproof node`.
 
 ## 9. Fuzzing (optional)
 

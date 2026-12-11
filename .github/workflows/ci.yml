@@ -33,3 +33,20 @@ jobs:
       - name: Format
         if: matrix.rust == 'stable'
         run: cargo fmt --check
+
+  ctime:
+    name: constant-time signers (valgrind)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+      - name: Build with valgrind annotations
+        env:
+          RUSTFLAGS: --cfg shorproof_ctime
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+        run: cargo build --release --locked --example ctime --target-dir target/ctime
+      - name: No branch or memory access depends on a secret key
+        run: valgrind --error-exitcode=42 target/ctime/release/examples/ctime

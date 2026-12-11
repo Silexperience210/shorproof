@@ -64,7 +64,7 @@ fi
 
 if [ "$DO_INSTALL" = 1 ]; then
   step "Installing the shorproof CLI into ~/.cargo/bin"
-  cargo install --path . --locked --force --quiet
+  cargo install --path . --locked --force --quiet --features parallel
   BIN="$HOME/.cargo/bin/shorproof"
 else
   BIN="./target/release/shorproof"

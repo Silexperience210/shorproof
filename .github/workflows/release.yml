@@ -30,7 +30,7 @@ jobs:
       - name: Test
         run: cargo test --release --locked --features parallel
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --features parallel
       - name: Package
         shell: bash
         run: |

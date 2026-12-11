@@ -96,6 +96,13 @@ pub struct Signer {
     _lock: Lock,
 }
 
+impl Drop for Signer {
+    fn drop(&mut self) {
+        use p521::elliptic_curve::zeroize::Zeroize;
+        self.sk.zeroize();
+    }
+}
+
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
