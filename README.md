@@ -11,6 +11,7 @@ proposals:
 | `checksigmux` | **Leaf version 0xc2** in P2MR: each public key starts with a *scheme flag byte*; flag `0x02` = BIP-340 Schnorr | pqc-workgroup drafts "CHECKSIG Multiplexer" and "Multi-Scheme Flag 0x02" |
 | `shrincs` | **SHRINCS** post-quantum signatures (hash-based, SHA-256 only) as a 0xc2 scheme | [SHRINCS draft BIP](https://github.com/SHRINCS/shrincs-bip) — flag byte and cost are **experimental** (see below) |
 | `shrincsnet` | **The SHRINCSnet dialect** of the Delving ["Design for a Bitcoin cryptography upgrade"](https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338) (Poinsot, Wuille et al.), as run on the public [SHRINCSnet](https://shrincsnet.com) signet. PQC leaf 0xc2 has SHRINCS, SHRINCS+P-521 and SHRINCS+P-521+secp256k1 keys. ECC leaf 0xc4 has **P-521 Schnorr** keys. The **Tripwire** can switch the ECC leaf off | [shrincsnet/bitcoin-dev `doc/p2mr-pqc.md`](https://github.com/shrincsnet/bitcoin-dev/blob/26-12-08-p2mr-shrincs-p521/doc/p2mr-pqc.md) |
+| `csfs_pq` | **Post-quantum `OP_CHECKSIGFROMSTACK`** in SHRINCSnet leaves: BIP-348 carried over to SHRINCS, the hybrids and P-521, e.g. for oracles whose attestations survive a quantum computer | **shorproof proposal, no draft yet** (see below) |
 | `bip119` | `OP_CHECKTEMPLATEVERIFY` | [BIP-119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki) |
 | `bip348` | `OP_CHECKSIGFROMSTACK` (tapscript 0xc0) | [BIP-348](https://github.com/bitcoin/bips/blob/master/bip-0348.md) |
 
@@ -87,6 +88,29 @@ Where the dialects differ:
   0x02 P-521, 0x04 secp256k1). In the CHECKSIGMUX draft, 0x02 is secp256k1
   Schnorr. The two cannot both define 0xc2, so the config refuses
   `shrincsnet` together with `checksigmux`.
+
+## Post-quantum `OP_CHECKSIGFROMSTACK` (experimental proposal)
+
+BIP-348 only defines CSFS for tapscript (0xc0), with secp256k1 keys. So an
+oracle, a delegation or a vault that relies on CSFS loses its security when
+secp256k1 falls. With `csfs_pq = true`, opcode 0xcc in SHRINCSnet leaves
+(0xc2, 0xc4) becomes `OP_CHECKSIGFROMSTACK` over those leaves' key types:
+
+* `<sig> <msg> <pubkey>`, with `msg` of any length;
+* no hash type byte, since there is no transaction digest;
+* a hybrid key's parts come weakest first, each signing `msg` followed by
+  the previous signature bytes. This is the same sequential combiner as
+  `OP_CHECKSIG`, with `msg` in place of the signature hash.
+* 50 budget units per non-empty signature; an empty signature pushes false;
+  unknown key types succeed and are non-standard; a malformed known type
+  fails.
+
+Before activation, 0xcc stays `OP_SUCCESS204` there, so this is a soft fork.
+As in BIP-348, nothing separates these signatures from `OP_CHECKSIG` ones.
+An oracle key must therefore not also guard coins, and every stateful
+SHRINCS signature uses up a state counter. `tests/csfs_pq.rs` spends a
+post-quantum oracle + owner script. Nobody has proposed this yet: it is here
+to be discussed.
 
 ## How it is checked
 
@@ -168,6 +192,9 @@ shorproof and through Core's own C++ interpreter (`libbitcoinconsensus` v26):
 
 There were **0 disagreements**. Core has no P2MR or CTV, so this checks the
 "forks off" baseline that everything else builds on.
+
+Script flags are 64-bit since `csfs_pq` (bit 32). The Floresta integration
+keeps Floresta's 32-bit flags and refuses a config that enables `csfs_pq`.
 
 **Inside a real node.** `integrations/floresta/` patches
 [Floresta](https://github.com/vinteumorg/Floresta) (Rust, Utreexo) to use

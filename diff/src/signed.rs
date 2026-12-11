@@ -467,7 +467,7 @@ pub fn bench(per_ctx: usize, seed: u64) {
                 })
                 .collect();
             let spk = c.spent[c.n_in].script_pubkey.as_bytes();
-            ok2 += bitcoinconsensus::verify_with_flags(spk, c.spent[c.n_in].value.to_sat(), raw, Some(&utxos), c.n_in, fl)
+            ok2 += bitcoinconsensus::verify_with_flags(spk, c.spent[c.n_in].value.to_sat(), raw, Some(&utxos), c.n_in, fl as u32)
                 .is_ok() as usize;
         }
         let core = t.elapsed().as_secs_f64() * 1e6 / cases.len() as f64;
@@ -554,7 +554,7 @@ pub fn run(iters: u64, seed: u64) -> u64 {
                 value: o.value.to_sat() as i64,
             })
             .collect();
-        let core = bitcoinconsensus::verify_with_flags(spk, amount, &raw, Some(&utxos), c.n_in, fl);
+        let core = bitcoinconsensus::verify_with_flags(spk, amount, &raw, Some(&utxos), c.n_in, fl as u32);
 
         if is_mutated {
             mutated[core.is_ok() as usize] += 1;

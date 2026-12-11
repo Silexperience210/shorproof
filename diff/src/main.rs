@@ -233,7 +233,7 @@ fn main() {
             script_pubkey_len: spk.len() as u32,
             value: amount as i64,
         };
-        let core = bitcoinconsensus::verify_with_flags(&spk, amount, &raw, Some(&[utxo]), 0, fl);
+        let core = bitcoinconsensus::verify_with_flags(&spk, amount, &raw, Some(&[utxo]), 0, fl as u32);
 
         stats[ctx][core.is_ok() as usize] += 1;
         if ours.is_ok() != core.is_ok() {

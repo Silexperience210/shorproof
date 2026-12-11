@@ -578,9 +578,92 @@ fn is_shrincs_signature_size(n: usize) -> bool {
             .contains(&n)
 }
 
-/// SHRINCSnet `CheckP2MRSignature`: a hybrid signature is the parts of the
-/// key's schemes, weakest first (secp256k1, P-521, SHRINCS), each signing the
-/// signature message followed by every signature byte before it.
+/// The scheme keys inside a SHRINCSnet key of a known type.
+struct P2mrKey<'a> {
+    shrincs: &'a [u8],
+    p521: &'a [u8],
+    secp: &'a [u8],
+    key_version: u8,
+}
+
+impl P2mrKey<'_> {
+    /// Total size of the ECC signature parts (secp256k1 64, P-521 132).
+    fn ecc_sig_size(&self) -> usize {
+        (if self.secp.is_empty() { 0 } else { 64 })
+            + if self.p521.is_empty() {
+                0
+            } else {
+                crate::p521::SIGNATURE_SIZE
+            }
+    }
+}
+
+/// Splits a key whose type [`p2mr_key_type`] found known.
+fn split_p2mr_key(pubkey: &[u8], sigversion: SigVersion) -> P2mrKey<'_> {
+    if sigversion == SigVersion::P2mrEcc {
+        let hybrid = pubkey.len() == 98;
+        P2mrKey {
+            shrincs: &[],
+            p521: &pubkey[..66],
+            secp: if hybrid { &pubkey[66..] } else { &[] },
+            key_version: if hybrid {
+                P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1
+            } else {
+                0
+            },
+        }
+    } else {
+        let t = pubkey[0];
+        P2mrKey {
+            shrincs: &pubkey[1..49],
+            p521: if t & 0x02 != 0 { &pubkey[49..115] } else { &[] },
+            secp: if t & 0x04 != 0 {
+                &pubkey[115..147]
+            } else {
+                &[]
+            },
+            key_version: t,
+        }
+    }
+}
+
+/// Size rule for a signature without hash type: the ECC parts, then (PQC
+/// keys) a SHRINCS signature of a possible size.
+fn p2mr_sig_size_ok(k: &P2mrKey, len: usize) -> bool {
+    let ecc = k.ecc_sig_size();
+    if k.shrincs.is_empty() {
+        len == ecc
+    } else {
+        len >= ecc && is_shrincs_signature_size(len - ecc)
+    }
+}
+
+/// The sequential combiner: parts weakest first (secp256k1, P-521,
+/// SHRINCS), each signing `base` followed by every signature byte before it.
+fn verify_p2mr_parts(k: &P2mrKey, sig: &[u8], base: &[u8]) -> Result<(), ScriptError> {
+    let secp_sig = &sig[..if k.secp.is_empty() { 0 } else { 64 }];
+    let p521_sig = &sig[secp_sig.len()..secp_sig.len() + if k.p521.is_empty() { 0 } else { 132 }];
+    let shrincs_sig = &sig[secp_sig.len() + p521_sig.len()..];
+    if !k.secp.is_empty() && !verify_schnorr(secp_sig, k.secp, base) {
+        return Err(ScriptError::P2mrSecp256k1Sig);
+    }
+    let mut m = base.to_vec();
+    if !k.p521.is_empty() {
+        m.extend_from_slice(secp_sig);
+        if !crate::p521::verify(p521_sig, k.p521, &m) {
+            return Err(ScriptError::P521Sig);
+        }
+    }
+    if !k.shrincs.is_empty() {
+        m.extend_from_slice(p521_sig);
+        if !crate::shrincs::verify(&m, shrincs_sig, b"", k.shrincs) {
+            return Err(ScriptError::ShrincsSig);
+        }
+    }
+    Ok(())
+}
+
+/// SHRINCSnet `CheckP2MRSignature`.
 fn check_p2mr_signature(
     sig: &[u8],
     pubkey: &[u8],
@@ -588,22 +671,12 @@ fn check_p2mr_signature(
     execdata: &ExecData,
     checker: &Checker,
 ) -> Result<(), ScriptError> {
-    let (mut shrincs_pk, mut p521_pk, mut secp_pk): (&[u8], &[u8], &[u8]) = (&[], &[], &[]);
-    let key_version;
+    let k = split_p2mr_key(pubkey, sigversion);
     let mut hash_type = sighash::SIGHASH_DEFAULT;
     let mut sig = sig;
     if sigversion == SigVersion::P2mrEcc {
-        let hybrid = pubkey.len() == 98;
-        p521_pk = &pubkey[..66];
-        if hybrid {
-            secp_pk = &pubkey[66..];
-        }
-        key_version = if hybrid {
-            P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1
-        } else {
-            0
-        };
-        let size = if hybrid { 64 } else { 0 } + crate::p521::SIGNATURE_SIZE;
+        // As in BIP 342, the hash type is there if the signature is one byte longer.
+        let size = k.ecc_sig_size();
         if sig.len() != size && sig.len() != size + 1 {
             return Err(ScriptError::P2mrSigSize);
         }
@@ -615,14 +688,6 @@ fn check_p2mr_signature(
             }
         }
     } else {
-        key_version = pubkey[0];
-        shrincs_pk = &pubkey[1..49];
-        if key_version & 0x02 != 0 {
-            p521_pk = &pubkey[49..115];
-        }
-        if key_version & 0x04 != 0 {
-            secp_pk = &pubkey[115..147];
-        }
         // The hash type is not optional: signature sizes vary.
         let Some((&ht, rest)) = sig.split_last() else {
             return Err(ScriptError::P2mrSigSize);
@@ -632,35 +697,63 @@ fn check_p2mr_signature(
         if hash_type == sighash::SIGHASH_DEFAULT {
             return Err(ScriptError::SchnorrSigHashtype);
         }
-        let ecc =
-            if secp_pk.is_empty() { 0 } else { 64 } + if p521_pk.is_empty() { 0 } else { 132 };
-        if sig.len() < ecc || !is_shrincs_signature_size(sig.len() - ecc) {
+        if !p2mr_sig_size_ok(&k, sig.len()) {
             return Err(ScriptError::P2mrSigSize);
         }
     }
     let msg = checker
-        .mux_sighash(hash_type, key_version, execdata)
+        .mux_sighash(hash_type, k.key_version, execdata)
         .ok_or(ScriptError::SchnorrSigHashtype)?;
-    let secp_sig = &sig[..if secp_pk.is_empty() { 0 } else { 64 }];
-    let p521_sig = &sig[secp_sig.len()..secp_sig.len() + if p521_pk.is_empty() { 0 } else { 132 }];
-    let shrincs_sig = &sig[secp_sig.len() + p521_sig.len()..];
-    if !secp_pk.is_empty() && !verify_schnorr(secp_sig, secp_pk, &msg) {
-        return Err(ScriptError::P2mrSecp256k1Sig);
+    verify_p2mr_parts(&k, sig, &msg)
+}
+
+/// **Experimental, shorproof proposal (no draft exists):** post-quantum
+/// `OP_CHECKSIGFROMSTACK` in SHRINCSnet leaves ([`flags::CSFS_PQ`]).
+///
+/// `<sig> <msg> <pubkey>`, BIP-348's semantics carried over to SHRINCSnet's
+/// key types: the signature (no hash type byte: there is no transaction
+/// digest) is the key's parts weakest first, each signing `msg` followed by
+/// the signature bytes before it, exactly like `OP_CHECKSIG` with `msg` in
+/// place of the signature hash. SHRINCS context empty. 50 budget units per
+/// non-empty signature, debited first. Empty signature: push false. Unknown
+/// key type: succeeds (non-standard). Malformed known type: fails.
+///
+/// As in BIP-348 there is no domain separation from `OP_CHECKSIG`: a key
+/// used for oracle attestations must not also guard coins. And every
+/// stateful SHRINCS signature, CSFS or not, uses up a state counter.
+fn eval_checksigfromstack_p2mr(
+    sig: &[u8],
+    msg: &[u8],
+    pubkey: &[u8],
+    execdata: &mut ExecData,
+    flags: Flags,
+    sigversion: SigVersion,
+) -> Result<bool, ScriptError> {
+    let success = !sig.is_empty();
+    if success {
+        consume_validation_weight(execdata)?;
     }
-    let mut m = msg.to_vec();
-    if !p521_pk.is_empty() {
-        m.extend_from_slice(secp_sig);
-        if !crate::p521::verify(p521_sig, p521_pk, &m) {
-            return Err(ScriptError::P521Sig);
+    if pubkey.is_empty() {
+        return Err(ScriptError::PubkeyType);
+    }
+    match p2mr_key_type(sigversion, pubkey) {
+        KeyType::Known => {
+            if success {
+                let k = split_p2mr_key(pubkey, sigversion);
+                if !p2mr_sig_size_ok(&k, sig.len()) {
+                    return Err(ScriptError::P2mrSigSize);
+                }
+                verify_p2mr_parts(&k, sig, msg)?;
+            }
+        }
+        KeyType::Malformed => return Err(ScriptError::P2mrPubkeySize),
+        KeyType::Unknown => {
+            if flags & flags::DISCOURAGE_UPGRADABLE_PUBKEYTYPE != 0 {
+                return Err(ScriptError::DiscourageUpgradablePubkeyType);
+            }
         }
     }
-    if !shrincs_pk.is_empty() {
-        m.extend_from_slice(p521_sig);
-        if !crate::shrincs::verify(&m, shrincs_sig, b"", shrincs_pk) {
-            return Err(ScriptError::ShrincsSig);
-        }
-    }
-    Ok(())
+    Ok(success)
 }
 
 /// SHRINCSnet `EvalChecksigP2MR`: BIP-342's sequence (50 units per non-empty
@@ -1421,9 +1514,11 @@ pub fn eval_script(
                     // Tapscript only. (Reaching this in tapscript implies the
                     // CHECKSIGFROMSTACK flag is set: otherwise the OP_SUCCESS
                     // pre-scan already decided the spend.)
-                    // Leaf 0xc2 never gets here: there 0xcc stays OP_SUCCESS204
-                    // (BIP-348 only defines it for leaf 0xc0).
-                    if pre_tapscript || sigversion != SigVersion::Tapscript {
+                    // CHECKSIGMUX leaves never get here: there 0xcc stays
+                    // OP_SUCCESS204 (BIP-348 only defines it for leaf 0xc0).
+                    // SHRINCSnet leaves get here only with CSFS_PQ active.
+                    let pq = matches!(sigversion, SigVersion::P2mrPqc | SigVersion::P2mrEcc);
+                    if pre_tapscript || (sigversion != SigVersion::Tapscript && !pq) {
                         return Err(ScriptError::BadOpcode);
                     }
                     // <sig> <msg> <pubkey>
@@ -1431,7 +1526,13 @@ pub fn eval_script(
                     let sig = top(stack, 3).clone();
                     let msg = top(stack, 2).clone();
                     let pubkey = top(stack, 1).clone();
-                    let success = eval_checksigfromstack(&sig, &msg, &pubkey, execdata, flags)?;
+                    let success = if pq {
+                        eval_checksigfromstack_p2mr(
+                            &sig, &msg, &pubkey, execdata, flags, sigversion,
+                        )?
+                    } else {
+                        eval_checksigfromstack(&sig, &msg, &pubkey, execdata, flags)?
+                    };
                     stack.truncate(stack.len() - 3);
                     stack.push(if success { VCH_TRUE } else { VCH_FALSE }.to_vec());
                 }
@@ -1489,7 +1590,11 @@ fn execute_witness_script(
                 return Err(ScriptError::BadOpcode);
             };
             if is_op_success(ins.opcode) {
-                if ins.opcode == OP_CHECKSIGFROMSTACK && sigversion == SigVersion::Tapscript {
+                let pq_leaf = matches!(sigversion, SigVersion::P2mrPqc | SigVersion::P2mrEcc);
+                if ins.opcode == OP_CHECKSIGFROMSTACK && pq_leaf && flags & flags::CSFS_PQ != 0 {
+                    // Post-quantum CSFS active: a real opcode, keep scanning.
+                } else if ins.opcode == OP_CHECKSIGFROMSTACK && sigversion == SigVersion::Tapscript
+                {
                     if flags & flags::DISCOURAGE_CHECKSIGFROMSTACK != 0 {
                         return Err(ScriptError::DiscourageOpSuccess);
                     } else if flags & flags::CHECKSIGFROMSTACK == 0 {

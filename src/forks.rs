@@ -50,6 +50,10 @@ pub struct Forks {
     /// Requires `bip360`; cannot be combined with `checksigmux`.
     #[serde(default)]
     pub shrincsnet: bool,
+    /// EXPERIMENTAL shorproof proposal: post-quantum `OP_CHECKSIGFROMSTACK`
+    /// in SHRINCSnet leaves. Requires `shrincsnet`.
+    #[serde(default)]
+    pub csfs_pq: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -67,6 +71,8 @@ pub struct Activation {
     pub shrincs: u32,
     #[serde(default)]
     pub shrincsnet: u32,
+    #[serde(default)]
+    pub csfs_pq: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -97,6 +103,9 @@ impl Config {
         }
         if f.shrincsnet && (!f.bip360 || a.shrincsnet < a.bip360) {
             return Err("shrincsnet requires bip360, activated no later".into());
+        }
+        if f.csfs_pq && (!f.shrincsnet || a.csfs_pq < a.shrincsnet) {
+            return Err("csfs_pq requires shrincsnet, activated no later".into());
         }
         if f.shrincsnet && f.checksigmux {
             return Err("shrincsnet and checksigmux define leaf 0xc2 differently: pick one".into());
@@ -131,6 +140,9 @@ impl Config {
         }
         if self.forks.shrincsnet && height >= self.activation.shrincsnet {
             f |= flags::SHRINCSNET;
+        }
+        if self.forks.csfs_pq && height >= self.activation.csfs_pq {
+            f |= flags::CSFS_PQ;
         }
         f
     }

@@ -5,7 +5,7 @@
 //! and CSFS can be switched on independently (unlike the two Core PRs, which both
 //! claim bit 21).
 
-pub type Flags = u32;
+pub type Flags = u64;
 
 pub const NONE: Flags = 0;
 pub const P2SH: Flags = 1 << 0;
@@ -67,6 +67,11 @@ pub const SHRINCSNET: Flags = 1 << 30;
 /// sets it from the block after one that spends the Tripwire output
 /// ([`crate::p2mr::shrincsnet_tripwire_script_pubkey`]).
 pub const P2MR_ECC_DISABLED: Flags = 1 << 31;
+/// **Experimental, shorproof proposal (no draft exists):** in SHRINCSnet
+/// leaves (0xc2, 0xc4), opcode 0xcc becomes `OP_CHECKSIGFROMSTACK` over the
+/// leaf's key types (SHRINCS, hybrids, P-521): a post-quantum CSFS. Before
+/// activation 0xcc stays OP_SUCCESS204 there. Requires [`SHRINCSNET`].
+pub const CSFS_PQ: Flags = 1 << 32;
 
 /// Name ↔ flag table (names as used in Core's JSON vectors).
 pub const NAMES: &[(&str, Flags)] = &[
@@ -117,6 +122,7 @@ pub const NAMES: &[(&str, Flags)] = &[
     ("MUX_SHRINCS", MUX_SHRINCS),
     ("SHRINCSNET", SHRINCSNET),
     ("P2MR_ECC_DISABLED", P2MR_ECC_DISABLED),
+    ("CSFS_PQ", CSFS_PQ),
 ];
 
 /// Parse a comma-separated flag list (`"P2SH,WITNESS"`, `"NONE"` or `""`).

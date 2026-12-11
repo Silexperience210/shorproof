@@ -1,4 +1,4 @@
-From ddd71256c295c5c32cfc1576efedf10bb6e9ecb8 Mon Sep 17 00:00:00 2001
+From 5bb1d71fbaaaf696e4d67a8b3090de7d1c989f81 Mon Sep 17 00:00:00 2001
 From: Silexperience <silexperience210@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 23:13:03 +0100
 Subject: [PATCH] floresta-chain: add `shorproof` script validation backend
@@ -24,12 +24,12 @@ Claude-Session: https://claude.ai/code/session_01YZdnwDgqV4bcviNwL8hQ7d
  crates/floresta-chain/Cargo.toml              |  5 ++
  crates/floresta-chain/src/lib.rs              |  3 ++
  .../src/pruned_utreexo/chain_state.rs         |  6 +--
- .../src/pruned_utreexo/chainparams.rs         | 50 ++++++++++++++++++-
- .../src/pruned_utreexo/consensus.rs           | 32 +++++++++---
+ .../src/pruned_utreexo/chainparams.rs         | 53 ++++++++++++++++++-
+ .../src/pruned_utreexo/consensus.rs           | 32 ++++++++---
  .../src/pruned_utreexo/partial_chain.rs       |  4 +-
  .../floresta-chain/tests/transaction_tests.rs |  8 ++-
  crates/floresta-chain/tests/util.rs           | 24 ++++++++-
- 8 files changed, 118 insertions(+), 14 deletions(-)
+ 8 files changed, 121 insertions(+), 14 deletions(-)
 
 diff --git a/crates/floresta-chain/Cargo.toml b/crates/floresta-chain/Cargo.toml
 index 74021fb..b9115c4 100644
@@ -96,7 +96,7 @@ index 1f4481f..fc7cd6b 100644
          assert_malleated_leaf_rejects_proof(true);
      }
 diff --git a/crates/floresta-chain/src/pruned_utreexo/chainparams.rs b/crates/floresta-chain/src/pruned_utreexo/chainparams.rs
-index d5efb33..8c4702d 100644
+index d5efb33..fb9c3c8 100644
 --- a/crates/floresta-chain/src/pruned_utreexo/chainparams.rs
 +++ b/crates/floresta-chain/src/pruned_utreexo/chainparams.rs
 @@ -32,6 +32,12 @@ const VERIFY_NONE: u32 = 0;
@@ -105,8 +105,8 @@ index d5efb33..8c4702d 100644
  
 +#[cfg(feature = "shorproof")]
 +const _: () = {
-+    assert!(VERIFY_P2SH == shorproof::flags::P2SH);
-+    assert!(VERIFY_WITNESS == shorproof::flags::WITNESS);
++    assert!(VERIFY_P2SH as u64 == shorproof::flags::P2SH);
++    assert!(VERIFY_WITNESS as u64 == shorproof::flags::WITNESS);
 +};
 +
  #[cfg(feature = "bitcoinkernel")]
@@ -124,7 +124,7 @@ index d5efb33..8c4702d 100644
  }
  
  /// If enabled, the node will assume that the provided Utreexo state is valid, and will
-@@ -262,7 +273,34 @@ impl ChainParams {
+@@ -262,7 +273,37 @@ impl ChainParams {
          flags
      }
  
@@ -153,14 +153,17 @@ index d5efb33..8c4702d 100644
 +            f |= flags::NULLDUMMY;
 +        }
 +
-+        f | self.forks.fork_flags(height)
++        // Floresta threads 32-bit flags; shorproof's soft forks above bit 31
++        // (the experimental `csfs_pq`) are not wired in yet.
++        u32::try_from(f | self.forks.fork_flags(height))
++            .expect("shorproof soft forks above bit 31 (csfs_pq) are not supported by Floresta yet")
 +    }
 +
 +    #[cfg(not(any(feature = "bitcoinkernel", feature = "shorproof")))]
      /// Returns the flags relevant to contextual sigop accounting.
      pub(crate) fn get_sigop_flags(&self, hash: BlockHash) -> u32 {
          self.exceptions
-@@ -316,6 +354,8 @@ impl From<Network> for ChainParams {
+@@ -316,6 +357,8 @@ impl From<Network> for ChainParams {
                  csv_activation_height: 419_328,
                  exceptions,
                  enforce_bip94: false,
@@ -169,7 +172,7 @@ index d5efb33..8c4702d 100644
              },
              Network::Testnet => Self {
                  params: Params::new(network),
-@@ -328,6 +368,8 @@ impl From<Network> for ChainParams {
+@@ -328,6 +371,8 @@ impl From<Network> for ChainParams {
                  csv_activation_height: 770_112,
                  exceptions,
                  enforce_bip94: false,
@@ -178,7 +181,7 @@ index d5efb33..8c4702d 100644
              },
              Network::Testnet4 => Self {
                  params: Params::new(network),
-@@ -340,6 +382,8 @@ impl From<Network> for ChainParams {
+@@ -340,6 +385,8 @@ impl From<Network> for ChainParams {
                  csv_activation_height: 1,
                  exceptions,
                  enforce_bip94: true,
@@ -187,7 +190,7 @@ index d5efb33..8c4702d 100644
              },
              Network::Signet => Self {
                  params: Params::new(network),
-@@ -352,6 +396,8 @@ impl From<Network> for ChainParams {
+@@ -352,6 +399,8 @@ impl From<Network> for ChainParams {
                  segwit_activation_height: 1,
                  exceptions,
                  enforce_bip94: false,
@@ -196,7 +199,7 @@ index d5efb33..8c4702d 100644
              },
              Network::Regtest => Self {
                  params: Params::new(network),
-@@ -364,6 +410,8 @@ impl From<Network> for ChainParams {
+@@ -364,6 +413,8 @@ impl From<Network> for ChainParams {
                  segwit_activation_height: 0,
                  exceptions,
                  enforce_bip94: false,
@@ -206,7 +209,7 @@ index d5efb33..8c4702d 100644
          }
      }
 diff --git a/crates/floresta-chain/src/pruned_utreexo/consensus.rs b/crates/floresta-chain/src/pruned_utreexo/consensus.rs
-index 0a5d947..259415f 100644
+index 0a5d947..3eec8b2 100644
 --- a/crates/floresta-chain/src/pruned_utreexo/consensus.rs
 +++ b/crates/floresta-chain/src/pruned_utreexo/consensus.rs
 @@ -547,7 +547,7 @@ impl Consensus {
@@ -232,7 +235,7 @@ index 0a5d947..259415f 100644
 +    ) -> Result<(), BlockchainError> {
 +        let txid = || transaction.compute_txid();
 +        let spent: Vec<_> = spent_utxos.iter().map(|utxo| utxo.txout.clone()).collect();
-+        shorproof::verify_transaction(transaction, &spent, flags)
++        shorproof::verify_transaction(transaction, &spent, u64::from(flags))
 +            .map_err(|e| tx_err!(txid, ScriptValidationError, e.to_string()))?;
 +        Ok(())
 +    }
@@ -282,7 +285,7 @@ index 0a5d947..259415f 100644
      #[cfg(feature = "bitcoinkernel")]
 +    const VERIFY_ALL_PRE_TAPROOT: u32 = bitcoinkernel::VERIFY_ALL_PRE_TAPROOT;
 +    #[cfg(feature = "shorproof")]
-+    const VERIFY_ALL_PRE_TAPROOT: u32 = shorproof::flags::MANDATORY & !shorproof::flags::TAPROOT;
++    const VERIFY_ALL_PRE_TAPROOT: u32 = (shorproof::flags::MANDATORY & !shorproof::flags::TAPROOT) as u32;
 +
 +    #[cfg(any(feature = "bitcoinkernel", feature = "shorproof"))]
      #[test]
@@ -317,7 +320,7 @@ index b158372..3db0abf 100644
  
          Consensus::verify_block_transactions(
 diff --git a/crates/floresta-chain/tests/transaction_tests.rs b/crates/floresta-chain/tests/transaction_tests.rs
-index be0e1a9..d9df07e 100644
+index be0e1a9..677626e 100644
 --- a/crates/floresta-chain/tests/transaction_tests.rs
 +++ b/crates/floresta-chain/tests/transaction_tests.rs
 @@ -4,7 +4,10 @@
@@ -343,12 +346,12 @@ index be0e1a9..d9df07e 100644
  use floresta_chain::pruned_utreexo::consensus::LockTimeCutoff;
  use floresta_chain::pruned_utreexo::utxo_data::UtxoData;
 +#[cfg(feature = "shorproof")]
-+use shorproof::flags::MANDATORY as VERIFY_ALL;
++const VERIFY_ALL: u32 = shorproof::flags::MANDATORY as u32;
  use serde_json::Value;
  use util::VERIFY_FLAGS_COUNT;
  use util::exclude_individual_flags;
 diff --git a/crates/floresta-chain/tests/util.rs b/crates/floresta-chain/tests/util.rs
-index 1e7ccfc..50bfeb9 100644
+index 1e7ccfc..d44945b 100644
 --- a/crates/floresta-chain/tests/util.rs
 +++ b/crates/floresta-chain/tests/util.rs
 @@ -1,16 +1,38 @@
@@ -377,17 +380,17 @@ index 1e7ccfc..50bfeb9 100644
  use bitcoinkernel::VERIFY_WITNESS;
 +// Same bit layout as Bitcoin Core / bitcoinkernel.
 +#[cfg(feature = "shorproof")]
-+use shorproof::flags::CHECKLOCKTIMEVERIFY as VERIFY_CHECKLOCKTIMEVERIFY;
++const VERIFY_CHECKLOCKTIMEVERIFY: u32 = shorproof::flags::CHECKLOCKTIMEVERIFY as u32;
 +#[cfg(feature = "shorproof")]
-+use shorproof::flags::CHECKSEQUENCEVERIFY as VERIFY_CHECKSEQUENCEVERIFY;
++const VERIFY_CHECKSEQUENCEVERIFY: u32 = shorproof::flags::CHECKSEQUENCEVERIFY as u32;
 +#[cfg(feature = "shorproof")]
-+use shorproof::flags::DERSIG as VERIFY_DERSIG;
++const VERIFY_DERSIG: u32 = shorproof::flags::DERSIG as u32;
 +#[cfg(feature = "shorproof")]
-+use shorproof::flags::NULLDUMMY as VERIFY_NULLDUMMY;
++const VERIFY_NULLDUMMY: u32 = shorproof::flags::NULLDUMMY as u32;
 +#[cfg(feature = "shorproof")]
-+use shorproof::flags::P2SH as VERIFY_P2SH;
++const VERIFY_P2SH: u32 = shorproof::flags::P2SH as u32;
 +#[cfg(feature = "shorproof")]
-+use shorproof::flags::WITNESS as VERIFY_WITNESS;
++const VERIFY_WITNESS: u32 = shorproof::flags::WITNESS as u32;
  pub use script_asm::ParseScriptError;
  pub use script_asm::parse_script;
  
