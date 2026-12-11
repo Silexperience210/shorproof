@@ -1,0 +1,39 @@
+[package]
+name = "shorproof-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+shorproof = { path = ".." }
+bitcoin = { version = "0.32", default-features = false, features = ["std"] }
+secp256k1 = { version = "0.33", features = ["std", "global-context"] }
+
+[[bin]]
+name = "shrincs_verify"
+path = "fuzz_targets/shrincs_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shrincs_mutate"
+path = "fuzz_targets/shrincs_mutate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "checksigmux_softfork"
+path = "fuzz_targets/checksigmux_softfork.rs"
+test = false
+doc = false
+bench = false
+
+# Separate workspace: the fuzzers need nightly and libFuzzer.
+[workspace]
+members = ["."]

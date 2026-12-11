@@ -8,7 +8,7 @@ repository = "https://github.com/Silexperience210/shorproof"
 keywords = ["bitcoin", "post-quantum", "shrincs", "p2mr", "script"]
 categories = ["cryptography::cryptocurrencies"]
 rust-version = "1.85"
-exclude = ["diff/"]
+exclude = ["diff/", "fuzz/"]
 
 [dependencies]
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }

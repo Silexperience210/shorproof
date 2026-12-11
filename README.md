@@ -95,6 +95,27 @@ notice. All of them were caught:
 * 8 in CTV/CSFS
 * 3 in sighash
 
+**Coverage-guided fuzzing (libFuzzer, `fuzz/`).** Three targets, 0 crashes
+and 0 property violations:
+
+* `shrincs_verify`: arbitrary bytes into SHRINCS verification, no panic
+  (13.4 million runs).
+* `shrincs_mutate`: valid stateful and stateless signatures, edited by the
+  fuzzer. Edits can touch the signature, message, key or context, and the
+  signature can be truncated or extended. Verification must accept *only*
+  the untouched signature: no malleability, no false acceptance (15.3 million
+  runs).
+* `checksigmux_softfork`: random 0xc2 scripts with real Schnorr and SHRINCS
+  signatures. Two properties are checked:
+  * policy ⊆ consensus;
+  * each new rule only *restricts*. Anything valid with SHRINCS defined is
+    valid with flag 0x53 reserved, then with no scheme defined, then with
+    0xc2 unknown. This is the soft-fork property (3.8 million runs; the
+    corpus holds valid spends at every level).
+
+Run them with `cargo +nightly fuzz run -O -s none <target>`. The seeds come
+from `cargo run --release --example fuzz_seeds`.
+
 **Differential fuzzing against Bitcoin Core.** `diff/` runs every case through
 shorproof and through Core's own C++ interpreter (`libbitcoinconsensus` v26):
 
