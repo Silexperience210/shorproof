@@ -1,15 +1,27 @@
 //! `shorproof` command line.
 //!
 //! ```text
-//! shorproof ctv-hash <tx-hex> [input-index]
-//! shorproof verify --tx <tx-hex> --spent <scriptpubkey-hex>:<sats> [--spent ...]
+//! shorproof ctv-hash (<tx-hex> | --tx-file FILE) [input-index]
+//! shorproof verify (--tx <tx-hex> | --tx-file FILE)
+//!              (--spent <scriptpubkey-hex>:<sats> ... | --spent-file FILE)
 //!              [--config forks.toml] [--height N] [--policy]
 //! shorproof flags [--config forks.toml] [--height N]
-//! shorproof p2mr [--hrp bc|tb|bcrt] [c0:|c2:|c4:]<leaf-script-hex>...
-//! shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--key-out FILE] [--state FILE]
-//! shorproof shrincs-sign --key KEYFILE --state FILE --msg <hex> [--ctx <hex>]
+//! shorproof p2mr [--hrp bc|tb|bcrt] [--leaves-file FILE] [c0:|c2:|c4:]<leaf-script-hex>...
+//! shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex> | --seed-file FILE]
+//!              [--key-out FILE] [--state FILE]
+//! shorproof shrincs-sign --key KEYFILE --state FILE (--msg <hex> | --msg-file FILE)
+//!              [--ctx <hex> | --ctx-file FILE]
 //! shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR]
 //! ```
+//!
+//! Large or secret inputs do not have to go on the command line (Linux caps
+//! one argument at 128 KiB, and arguments show up in `ps`):
+//!
+//! * every `--…-file FILE` option reads FILE, or standard input when FILE is `-`;
+//! * every hex value also accepts `@FILE` (or `@-` for standard input);
+//! * hex read from a file may contain whitespace and newlines.
+//!
+//! Standard input can be used by only one option per invocation.
 
 #![allow(clippy::manual_is_multiple_of)]
 
@@ -29,39 +41,121 @@ fn usage() -> ExitCode {
 CHECKSIGMUX and SHRINCSnet dialects), CTV and CSFS, every soft fork behind a [forks] switch
 
 USAGE:
-  shorproof ctv-hash <tx-hex> [input-index]
-  shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--spent ...] [--config FILE] [--height N] [--policy]
+  shorproof ctv-hash (<tx-hex> | --tx-file FILE) [input-index]
+  shorproof verify (--tx <tx-hex> | --tx-file FILE) (--spent <spk-hex>:<sats> ... | --spent-file FILE)
+                   [--config FILE] [--height N] [--policy]
   shorproof flags [--config FILE] [--height N]
-  shorproof p2mr [--hrp bc|tb|bcrt] [c0:|c2:|c4:]<leaf-script-hex>...   (P2MR output; c2: PQC leaf, c4: SHRINCSnet ECC leaf)
-  shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--key-out FILE] [--state FILE]  (EXPERIMENTAL post-quantum key)
-  shorproof shrincs-sign --key KEYFILE --state FILE --msg <hex> [--ctx <hex>]  (signs, managing the state counter)
+  shorproof p2mr [--hrp bc|tb|bcrt] [--leaves-file FILE] [c0:|c2:|c4:]<leaf-script-hex>...
+                   (P2MR output; c2: PQC leaf, c4: SHRINCSnet ECC leaf)
+  shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex> | --seed-file FILE]
+                   [--key-out FILE] [--state FILE]  (EXPERIMENTAL post-quantum key)
+  shorproof shrincs-sign --key KEYFILE --state FILE (--msg <hex> | --msg-file FILE)
+                   [--ctx <hex> | --ctx-file FILE]  (signs, managing the state counter)
+
   shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR]  (local web interface in your browser)
+
+FILES AND STANDARD INPUT:
+  Every --...-file option reads FILE, or standard input when FILE is '-'.
+  Every hex value also accepts @FILE (or @- for standard input).
+  Hex read from a file may span several lines. Only one option may read standard input.
+  --spent-file: one <spk-hex>:<sats> per line, in input order; blank lines and # comments ignored.
+  --leaves-file: one leaf per line, same syntax as the command line.
+  Use files for transactions over ~64 kB (Linux caps one argument at 128 KiB)
+  and for secrets (arguments are visible to other users in ps).
 
 Without --config, every fork is OFF (today's Bitcoin rules)."
     );
     ExitCode::from(2)
 }
 
+/// Decodes hex. Errors never echo the input: it may be a secret (seed) or
+/// megabytes long (transaction).
 fn hexd(s: &str) -> Result<Vec<u8>, String> {
     if s.len() % 2 != 0 {
-        return Err(format!("odd-length hex: {s}"));
+        return Err(format!("odd-length hex ({} characters)", s.len()));
     }
-    (0..s.len())
+    let b = s.as_bytes();
+    let nib = |i: usize| {
+        (b[i] as char)
+            .to_digit(16)
+            .ok_or_else(|| format!("invalid hex character at position {i}"))
+    };
+    (0..b.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| e.to_string()))
+        .map(|i| Ok((nib(i)? << 4 | nib(i + 1)?) as u8))
         .collect()
+}
+
+static STDIN_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reads a whole file, or standard input when `path` is `-` (once per run).
+fn read_source(path: &str) -> Result<String, String> {
+    if path == "-" {
+        if STDIN_TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Err("standard input ('-') can be used by only one option".into());
+        }
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+            .map_err(|e| format!("standard input: {e}"))?;
+        Ok(s)
+    } else {
+        std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+    }
+}
+
+/// Hex read from a file or standard input: whitespace and newlines ignored.
+fn hex_file(path: &str) -> Result<Vec<u8>, String> {
+    let text: String = read_source(path)?
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if text.is_empty() {
+        return Err(format!("{path}: no hex found"));
+    }
+    hexd(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+/// A hex value from the command line: literal hex, or `@FILE` / `@-`.
+fn hex_arg(v: &str) -> Result<Vec<u8>, String> {
+    match v.strip_prefix('@') {
+        Some(path) => hex_file(path),
+        None => hexd(v),
+    }
+}
+
+/// One `<spk-hex>:<sats>` spent output.
+fn parse_spent(v: &str) -> Result<TxOut, String> {
+    let (spk, sats) = v
+        .rsplit_once(':')
+        .ok_or("spent outputs are written <spk-hex>:<sats>")?;
+    let sats: u64 = sats
+        .trim()
+        .parse()
+        .map_err(|_| format!("bad amount {sats}"))?;
+    Ok(TxOut {
+        value: Amount::from_sat(sats),
+        script_pubkey: ScriptBuf::from_bytes(hex_arg(spk.trim())?),
+    })
+}
+
+/// Lines of a list file, without blank lines and `#` comments, numbered from 1.
+fn list_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.lines()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.split('#').next().unwrap_or("").trim()))
+        .filter(|(_, l)| !l.is_empty())
 }
 
 fn hexe(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn parse_tx(s: &str) -> Result<Transaction, String> {
-    deserialize(&hexd(s)?).map_err(|e| format!("cannot decode transaction: {e}"))
+fn parse_tx(bytes: &[u8]) -> Result<Transaction, String> {
+    deserialize(bytes).map_err(|e| format!("cannot decode transaction: {e}"))
 }
 
 struct Opts {
-    tx: Option<String>,
+    tx: Option<Vec<u8>>,
     spent: Vec<TxOut>,
     config: Config,
     height: u32,
@@ -84,17 +178,27 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 .ok_or_else(|| format!("{a} needs a value"))
         };
         match a.as_str() {
-            "--tx" => o.tx = Some(val()?),
-            "--spent" => {
+            "--tx" | "--tx-file" => {
+                if o.tx.is_some() {
+                    return Err("give the transaction once (--tx or --tx-file)".into());
+                }
                 let v = val()?;
-                let (spk, sats) = v
-                    .rsplit_once(':')
-                    .ok_or("--spent expects <spk-hex>:<sats>")?;
-                let sats: u64 = sats.parse().map_err(|_| format!("bad amount {sats}"))?;
-                o.spent.push(TxOut {
-                    value: Amount::from_sat(sats),
-                    script_pubkey: ScriptBuf::from_bytes(hexd(spk)?),
+                o.tx = Some(if a == "--tx" {
+                    hex_arg(&v)?
+                } else {
+                    hex_file(&v)?
                 });
+            }
+            "--spent" => o
+                .spent
+                .push(parse_spent(&val()?).map_err(|e| format!("--spent: {e}"))?),
+            "--spent-file" => {
+                let path = val()?;
+                let text = read_source(&path)?;
+                for (n, line) in list_lines(&text) {
+                    o.spent
+                        .push(parse_spent(line).map_err(|e| format!("{path}:{n}: {e}"))?);
+                }
             }
             "--config" => {
                 let path = val()?;
@@ -124,13 +228,22 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     };
     match cmd.as_str() {
         "ctv-hash" => {
-            let tx = parse_tx(args.get(1).ok_or("missing <tx-hex>")?)?;
-            let idx: u32 = args
-                .get(2)
-                .map(|s| s.parse())
-                .transpose()
-                .map_err(|_| "bad index")?
-                .unwrap_or(0);
+            let (mut tx, mut idx) = (None, None::<u32>);
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                if a == "--tx-file" {
+                    let path = it.next().ok_or("--tx-file needs a file")?;
+                    tx = Some(hex_file(path)?);
+                } else if tx.is_none() {
+                    tx = Some(hex_arg(a)?);
+                } else if idx.is_none() {
+                    idx = Some(a.parse().map_err(|_| format!("bad input index {a}"))?);
+                } else {
+                    return Err(format!("unexpected argument {a}"));
+                }
+            }
+            let tx = parse_tx(&tx.ok_or("missing <tx-hex> (or --tx-file FILE)")?)?;
+            let idx = idx.unwrap_or(0);
             if idx as usize >= tx.input.len() {
                 return Err(format!(
                     "input index {idx} out of range ({} inputs)",
@@ -148,6 +261,22 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         "p2mr" => {
             let mut hrp = bitcoin::address::KnownHrp::Mainnet;
             let mut leaves = Vec::new();
+            // `[c0:|c2:|c4:]<hex or @FILE>` -> one leaf of the tree.
+            let leaf = |a: &str| -> Result<_, String> {
+                Ok(if let Some(h) = a.strip_prefix("c2:") {
+                    shorproof::p2mr::Tree::leaf_with_version(
+                        shorproof::interpreter::TAPROOT_LEAF_CHECKSIGMUX,
+                        hex_arg(h)?,
+                    )
+                } else if let Some(h) = a.strip_prefix("c4:") {
+                    shorproof::p2mr::Tree::leaf_with_version(
+                        shorproof::interpreter::P2MR_LEAF_ECC,
+                        hex_arg(h)?,
+                    )
+                } else {
+                    shorproof::p2mr::Tree::leaf(hex_arg(a.strip_prefix("c0:").unwrap_or(a))?)
+                })
+            };
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 if a == "--hrp" {
@@ -157,20 +286,14 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                         Some("bcrt") => bitcoin::address::KnownHrp::Regtest,
                         other => return Err(format!("unknown --hrp {other:?}")),
                     };
-                } else if let Some(h) = a.strip_prefix("c2:") {
-                    leaves.push(shorproof::p2mr::Tree::leaf_with_version(
-                        shorproof::interpreter::TAPROOT_LEAF_CHECKSIGMUX,
-                        hexd(h)?,
-                    ));
-                } else if let Some(h) = a.strip_prefix("c4:") {
-                    leaves.push(shorproof::p2mr::Tree::leaf_with_version(
-                        shorproof::interpreter::P2MR_LEAF_ECC,
-                        hexd(h)?,
-                    ));
+                } else if a == "--leaves-file" {
+                    let path = it.next().ok_or("--leaves-file needs a file")?;
+                    let text = read_source(path)?;
+                    for (n, line) in list_lines(&text) {
+                        leaves.push(leaf(line).map_err(|e| format!("{path}:{n}: {e}"))?);
+                    }
                 } else {
-                    leaves.push(shorproof::p2mr::Tree::leaf(hexd(
-                        a.strip_prefix("c0:").unwrap_or(a),
-                    )?));
+                    leaves.push(leaf(a)?);
                 }
             }
             let tree =
@@ -200,7 +323,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 match a.as_str() {
                     "--depth" => depth = it.next().and_then(|d| d.parse::<u8>().ok()),
                     "--balanced" => balanced = true,
-                    "--seed" => seed = Some(hexd(it.next().ok_or("--seed needs a value")?)?),
+                    "--seed" => seed = Some(hex_arg(it.next().ok_or("--seed needs a value")?)?),
+                    "--seed-file" => {
+                        seed = Some(hex_file(it.next().ok_or("--seed-file needs a file")?)?)
+                    }
                     "--state" => state = Some(it.next().ok_or("--state needs a file")?.clone()),
                     "--key-out" => {
                         key_out = Some(it.next().ok_or("--key-out needs a file")?.clone())
@@ -283,8 +409,10 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 match a.as_str() {
                     "--key" => key = Some(v.clone()),
                     "--state" => state = Some(v.clone()),
-                    "--msg" => msg = Some(hexd(v)?),
-                    "--ctx" => ctx = hexd(v)?,
+                    "--msg" => msg = Some(hex_arg(v)?),
+                    "--msg-file" => msg = Some(hex_file(v)?),
+                    "--ctx" => ctx = hex_arg(v)?,
+                    "--ctx-file" => ctx = hex_file(v)?,
                     other => return Err(format!("unknown argument {other}")),
                 }
             }
@@ -296,7 +424,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 .try_into()
                 .map_err(|_| "the key file must hold an 82-byte secret key in hex")?;
             let state = state.ok_or("--state FILE is required")?;
-            let msg = msg.ok_or("--msg <hex> is required")?;
+            let msg = msg.ok_or("--msg <hex> (or --msg-file FILE) is required")?;
             let mut signer = Signer::open(sk, &state).map_err(|e| format!("{e:?}"))?;
             let mode = match signer.state() {
                 State::Next(n) => format!("stateful, counter {n}"),
@@ -322,7 +450,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
         "verify" => {
             let o = parse_opts(&args[1..])?;
-            let tx = parse_tx(o.tx.as_deref().ok_or("missing --tx")?)?;
+            let tx = parse_tx(o.tx.as_deref().ok_or("missing --tx (or --tx-file FILE)")?)?;
             if let Err(e) = shorproof::check_transaction(&tx) {
                 println!("INVALID (CheckTransaction): {e:?}");
                 return Ok(ExitCode::from(1));

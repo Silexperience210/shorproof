@@ -330,9 +330,23 @@ $ shorproof shrincs-keygen --depth 8 --key-out k.key --state k.state   # EXPERIM
 $ shorproof shrincs-sign --key k.key --state k.state --msg <hex>   # stateful while it is safe, then stateless
 $ shorproof p2mr --hrp bcrt c2:<leaf-hex> c4:<leaf-hex> <c0-leaf-hex>…   # P2MR address + control blocks
 $ shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.example.toml] [--height N] [--policy]
+$ shorproof verify --tx-file tx.hex --spent-file spent.txt --config forks.example.toml   # large transactions
 $ shorproof flags --config forks.example.toml
 $ shorproof ctv-hash <tx-hex> [input-index]
 ```
+
+Every input can come from a file instead of the command line. Linux caps one
+argument at 128 KiB, so a transaction over about 64 kB cannot be passed as
+`--tx <hex>`, and arguments are visible to other users in `ps`.
+
+* `--tx-file`, `--spent-file` (one `<spk-hex>:<sats>` per line, in input
+  order, `#` comments allowed), `--leaves-file` (one leaf per line),
+  `--seed-file`, `--msg-file`, `--ctx-file`;
+* `-` as FILE reads standard input (one option per run), e.g.
+  `bitcoin-cli getrawtransaction <txid> | shorproof verify --tx-file - --spent-file spent.txt`;
+* every hex value also accepts `@FILE`, e.g. `c2:@leaf.hex`;
+* hex in a file may be split over several lines;
+* error messages never print the input back (it may be a seed).
 
 ## Known limits and next steps
 

@@ -149,7 +149,15 @@ shorproof shrincs-sign --key my.key --state my.state --msg <64-hex-chars>
 shorproof p2mr --hrp bcrt c2:<leaf-hex> c4:<leaf-hex>
 # Validate a transaction against the outputs it spends
 shorproof verify --tx <tx-hex> --spent <scriptPubKey-hex>:<sats> --config my-forks.toml [--policy]
+# Large transactions (over ~64 kB): read them from files, or "-" for standard input
+shorproof verify --tx-file tx.hex --spent-file spent.txt --config my-forks.toml
 ```
+
+`spent.txt` holds one `<scriptPubKey-hex>:<sats>` per line, in input order
+(`#` comments allowed). Every input has a file form: `--tx-file`,
+`--spent-file`, `--leaves-file`, `--seed-file`, `--msg-file`, `--ctx-file`.
+Any hex value also accepts `@FILE`. Prefer `--seed-file` to `--seed`: command
+lines are visible to other users in `ps`.
 
 **Never copy, back up or restore a state file** (`my.state`). Reusing a SHRINCS
 state counter lets others forge signatures. If the state file is lost, the
