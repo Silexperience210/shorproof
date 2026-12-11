@@ -360,3 +360,43 @@ fn ui_token_file_is_stable_private_and_validated() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn ui_address_names_the_bad_leaf_and_counts_c0_leaves() {
+    let s = start();
+    // The error says which leaf is wrong.
+    let leaves = json!([{"version": "c2", "kind": "raw", "data": "51"}, {"version": "c4", "kind": "checksig", "data": ""}]);
+    let (st, r) = api(
+        &s,
+        "address",
+        json!({"network": "signet", "leaves": leaves}),
+    );
+    assert_eq!(st, 422, "{r}");
+    assert!(r["error"].as_str().unwrap().starts_with("leaf 2: "), "{r}");
+
+    // c0 leaves are counted, so the page can warn that SHRINCSnet leaves
+    // them unexecuted (anyone can spend).
+    for (leaves, want) in [
+        (
+            json!([{"version": "c2", "kind": "raw", "data": "51"}, {"version": "c2", "kind": "raw", "data": "5151"}]),
+            0,
+        ),
+        (
+            json!([{"version": "c2", "kind": "raw", "data": "51"}, {"version": "c0", "kind": "raw", "data": "5151"}]),
+            1,
+        ),
+        (
+            json!([{"version": "c0", "kind": "raw", "data": "51"}, {"version": "c0", "kind": "raw", "data": "5151"}]),
+            2,
+        ),
+    ] {
+        let (st, r) = api(
+            &s,
+            "address",
+            json!({"network": "signet", "leaves": leaves}),
+        );
+        assert_eq!(st, 200, "{r}");
+        assert_eq!(r["c0_leaves"], want, "{r}");
+        assert_eq!(r["single_leaf"], false);
+    }
+}

@@ -553,7 +553,8 @@ fn api_address(ui: &Ui, v: &Value) -> Result<Value, String> {
     }
     let built: Vec<(u8, Vec<u8>)> = leaves
         .iter()
-        .map(|l| leaf_script(ui, l))
+        .enumerate()
+        .map(|(i, l)| leaf_script(ui, l).map_err(|e| format!("leaf {}: {e}", i + 1)))
         .collect::<Result<_, _>>()?;
     let tree = Tree::balanced(
         built
@@ -578,6 +579,8 @@ fn api_address(ui: &Ui, v: &Value) -> Result<Value, String> {
         "script_pubkey": hexe(&p2mr::script_pubkey(&tree.hash())),
         "leaves": out,
         "single_leaf": built.len() == 1,
+        // SHRINCSnet only executes 0xc2/0xc4 leaves: anyone can spend a 0xc0 one there.
+        "c0_leaves": built.iter().filter(|(ver, _)| *ver == 0xc0).count(),
     }))
 }
 

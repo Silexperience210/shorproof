@@ -206,6 +206,10 @@ const T = {
     st_error: d => `state unreadable: ${d}`, m_stateful: n => `stateful, counter ${n}`, m_stateless: "stateless",
     in_p2mr: (leaf, d) => `P2MR, leaf ${leaf}, tree depth ${d}`, in_p2tr: "P2TR (key path exposed to Shor)", in_other: "other",
     single_leaf: "Single-leaf tree: SHRINCSnet (BIP 360 0.12) treats it as anyone-can-spend. Add a second leaf for SHRINCSnet.",
+    c0_signet: n => `${n} c0 leaf${n > 1 ? "s" : ""}: SHRINCSnet only executes c2 and c4 leaves, so on SHRINCSnet anyone can spend through a c0 leaf. Use c2 (or c4) leaves there.`,
+    no_leaves: "No leaf yet. Add one, or press “Use in an address” on a key in the Keys tab. SHRINCSnet needs at least two.",
+    err_no_leaves: "Add at least one leaf.",
+    err_empty: n => `Leaf ${n}: the field is empty. Enter a public key in hex, or key:name for one of your keys (or remove the leaf with ✕).`,
   },
   fr: {
     tab_keys: "Clés", tab_address: "Adresse P2MR", tab_verify: "Vérifier", tab_rules: "Règles",
@@ -243,6 +247,10 @@ const T = {
     st_error: d => `état illisible : ${d}`, m_stateful: n => `à état, compteur ${n}`, m_stateless: "sans état",
     in_p2mr: (leaf, d) => `P2MR, feuille ${leaf}, profondeur ${d}`, in_p2tr: "P2TR (chemin de clé exposé à Shor)", in_other: "autre",
     single_leaf: "Arbre à une seule feuille : SHRINCSnet (BIP 360 0.12) le considère comme dépensable par n'importe qui. Ajoute une deuxième feuille pour SHRINCSnet.",
+    c0_signet: n => `${n} feuille${n > 1 ? "s" : ""} c0 : SHRINCSnet n'exécute que les feuilles c2 et c4, donc sur SHRINCSnet n'importe qui peut dépenser par une feuille c0. Utilise des feuilles c2 (ou c4).`,
+    no_leaves: "Aucune feuille pour l'instant. Ajoutes-en une, ou appuie sur « Utiliser dans une adresse » sur une clé de l'onglet Clés. SHRINCSnet en demande au moins deux.",
+    err_no_leaves: "Ajoute au moins une feuille.",
+    err_empty: n => `Feuille ${n} : le champ est vide. Saisis une clé publique en hex, ou key:nom pour une de tes clés (ou retire la feuille avec ✕).`,
   },
 };
 let lang = "en";
@@ -318,6 +326,7 @@ function renderKeys() {
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-usekey]"); if (!b) return;
+  leaves = leaves.filter(l => l.data.trim());  // drop empty rows left in the form
   leaves.push({ version: "c2", kind: "checksig", data: "key:" + b.dataset.usekey }); renderLeaves();
   document.querySelector('nav button[data-tab="address"]').click();
 });
@@ -340,9 +349,9 @@ $("sg_go").onclick = () => busy($("sg_go"), $("sg_out"), async () => {
 });
 
 // ---- Address
-let leaves = [{ version: "c2", kind: "checksig", data: "" }, { version: "c4", kind: "checksig", data: "" }];
+let leaves = [];
 function renderLeaves() {
-  $("leaves").innerHTML = leaves.map((l, i) => `<div class="leafrow">
+  $("leaves").innerHTML = leaves.length === 0 ? `<div class="hint" id="ad_empty">${esc(t("no_leaves"))}</div>` : leaves.map((l, i) => `<div class="leafrow">
     <select data-li="${i}" data-f="version">${["c2", "c4", "c0"].map(v => `<option value="${v}" ${l.version === v ? "selected" : ""}>${t("v_" + v)}</option>`).join("")}</select>
     <select data-li="${i}" data-f="kind"><option value="checksig" ${l.kind === "checksig" ? "selected" : ""}>${t("k_checksig")}</option><option value="raw" ${l.kind === "raw" ? "selected" : ""}>${t("k_raw")}</option></select>
     <input data-li="${i}" data-f="data" value="${esc(l.data)}" placeholder="${t(l.kind === "raw" ? "data_ph_raw" : "data_ph_key")}" spellcheck="false" style="font-family:var(--mono);font-size:12.5px">
@@ -353,10 +362,15 @@ $("leaves").addEventListener("change", e => { const el = e.target; if (el.datase
 $("leaves").addEventListener("click", e => { const b = e.target.closest("[data-rm]"); if (b) { leaves.splice(+b.dataset.rm, 1); renderLeaves(); } });
 $("ad_add").onclick = () => { leaves.push({ version: "c2", kind: "checksig", data: "" }); renderLeaves(); };
 $("ad_go").onclick = () => busy($("ad_go"), $("ad_out"), async () => {
-  const r = await api("address", { network: $("ad_net").value, leaves });
+  if (leaves.length === 0) throw new Error(t("err_no_leaves"));
+  const empty = leaves.findIndex(l => !l.data.trim());
+  if (empty >= 0) throw new Error(t("err_empty", empty + 1));
+  const net = $("ad_net").value;
+  const r = await api("address", { network: net, leaves });
   $("ad_out").innerHTML = `<div class="kv"><div>${t("address")}</div><div>${copyBox(r.address)}</div><div>${t("spk")}</div><div>${copyBox(r.script_pubkey)}</div>
     ${r.leaves.map(l => `<div>${esc(l.version)}</div><div><div class="hint">script</div>${copyBox(l.script)}<div class="hint">control block</div>${copyBox(l.control_block)}</div>`).join("")}</div>
-    ${r.single_leaf ? `<div class="result bad" style="font-weight:400">${t("note")} : ${esc(t("single_leaf"))}</div>` : ""}`;
+    ${r.single_leaf ? `<div class="result bad" style="font-weight:400">${t("note")} : ${esc(t("single_leaf"))}</div>` : ""}
+    ${net === "signet" && r.c0_leaves > 0 ? `<div class="result bad" style="font-weight:400" id="ad_c0">${t("note")} : ${esc(t("c0_signet", r.c0_leaves))}</div>` : ""}`;
 });
 
 // ---- Rules / presets
