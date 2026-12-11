@@ -74,6 +74,15 @@ verification is the expensive one (1.6 ms per check measured here).
 * On SHRINCSnet, a single-leaf tree and any leaf version other than `0xc2`/`0xc4`
   are anyone-can-spend. Use at least two leaves and no `c0` leaf there.
 
+## One switch has no spec at all
+
+`csfs_pq` is shorproof's own idea, not a proposal: a post-quantum
+`OP_CHECKSIGFROMSTACK`, so that an oracle's or a vault's attestations survive a
+quantum computer. No BIP describes it, nobody has reviewed it, and no test
+network runs it. It stays in the tree to be discussed, off by default;
+`shorproof flags` and the Rules tab print a warning whenever it is enabled.
+Nothing should be built on it.
+
 ## Status
 
 Not reviewed, not audited. Signing is not constant time in every path (the

@@ -223,7 +223,7 @@ const T = {
     custom: "Custom (TOML from the Rules tab)", copy: "Copy", copied: "Copied", working: "Working…", note: "Note",
     shape_unbalanced: d => `unbalanced tree, depth ${d}`, shape_balanced: d => `balanced tree, depth ${d}`,
     st_next: (left, next) => `${left.toLocaleString()} stateful signature${left > 1 ? "s" : ""} left (next counter ${next})`,
-    st_exhausted: "stateful leaves used up: stateless signatures (5,777 bytes)", st_unavailable: "no trustworthy state file: stateless signatures only",
+    st_exhausted: "stateful leaves used up: stateless signatures (5,777 bytes)", st_unavailable: "no trustworthy state file (missing, or behind its log: a restored copy): stateless signatures only",
     st_error: d => `state unreadable: ${d}`, m_stateful: n => `stateful, counter ${n}`, m_stateless: "stateless",
     in_p2mr: (leaf, d) => `P2MR, leaf ${leaf}, tree depth ${d}`, in_p2tr: "P2TR (key path exposed to Shor)", in_other: "other",
     single_leaf: "Single-leaf tree: SHRINCSnet (BIP 360 0.12) treats it as anyone-can-spend. Add a second leaf for SHRINCSnet.",
@@ -271,7 +271,7 @@ const T = {
     custom: "Personnalisé (TOML de l'onglet Règles)", copy: "Copier", copied: "Copié", working: "En cours…", note: "Note",
     shape_unbalanced: d => `arbre déséquilibré, profondeur ${d}`, shape_balanced: d => `arbre équilibré, profondeur ${d}`,
     st_next: (left, next) => `${left.toLocaleString("fr")} signature${left > 1 ? "s" : ""} à état restante${left > 1 ? "s" : ""} (prochain compteur ${next})`,
-    st_exhausted: "feuilles à état épuisées : signatures sans état (5 777 octets)", st_unavailable: "pas de fichier d'état fiable : signatures sans état uniquement",
+    st_exhausted: "feuilles à état épuisées : signatures sans état (5 777 octets)", st_unavailable: "pas de fichier d'état fiable (absent, ou en retard sur son journal : copie restaurée) : signatures sans état uniquement",
     st_error: d => `état illisible : ${d}`, m_stateful: n => `à état, compteur ${n}`, m_stateless: "sans état",
     in_p2mr: (leaf, d) => `P2MR, feuille ${leaf}, profondeur ${d}`, in_p2tr: "P2TR (chemin de clé exposé à Shor)", in_other: "autre",
     single_leaf: "Arbre à une seule feuille : SHRINCSnet (BIP 360 0.12) le considère comme dépensable par n'importe qui. Ajoute une deuxième feuille pour SHRINCSnet.",
@@ -466,7 +466,8 @@ const chips = (names, mark) => `<div class="chips">${names.map(n => `<span class
 const CORE = new Set(["P2SH", "STRICTENC", "DERSIG", "LOW_S", "NULLDUMMY", "SIGPUSHONLY", "MINIMALDATA", "DISCOURAGE_UPGRADABLE_NOPS", "CLEANSTACK", "CHECKLOCKTIMEVERIFY", "CHECKSEQUENCEVERIFY", "WITNESS", "DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM", "MINIMALIF", "NULLFAIL", "WITNESS_PUBKEYTYPE", "CONST_SCRIPTCODE", "TAPROOT", "DISCOURAGE_UPGRADABLE_TAPROOT_VERSION", "DISCOURAGE_OP_SUCCESS", "DISCOURAGE_UPGRADABLE_PUBKEYTYPE"]);
 $("ru_go").onclick = () => busy($("ru_go"), $("ru_out"), async () => {
   const r = await api("flags", { toml: $("ru_toml").value, height: +$("ru_height").value });
-  $("ru_out").innerHTML = `<div class="kv"><div>${t("consensus")}</div><div>${chips(r.consensus, n => !CORE.has(n))}</div><div>${t("policyf")}</div><div>${chips(r.policy, n => !CORE.has(n))}</div></div>`;
+  $("ru_out").innerHTML = `<div class="kv"><div>${t("consensus")}</div><div>${chips(r.consensus, n => !CORE.has(n))}</div><div>${t("policyf")}</div><div>${chips(r.policy, n => !CORE.has(n))}</div></div>`
+    + (r.warnings || []).map(w => `<div class="result bad" style="font-weight:400" id="ru_warn">${t("note")} : ${esc(w)}</div>`).join("");
 });
 
 // ---- Verify

@@ -196,6 +196,12 @@ lines are visible to other users in `ps`.
 state counter lets others forge signatures. If the state file is lost, the
 signer falls back to larger stateless signatures by itself.
 
+Next to it, `my.state.log` lists every state written. On open, a state file
+that is *behind* that log (a restored backup, the usual accident) is treated as
+untrusted and only stateless signatures are made. Copying both files together
+to another machine still escapes this check: nothing on a plain disk can stop a
+rollback.
+
 ### Run a SHRINCSnet node
 
 ```sh

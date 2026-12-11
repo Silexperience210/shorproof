@@ -14,10 +14,13 @@
 //! * a state file is bound to one public key, and a lock file prevents two
 //!   signers from using it at the same time.
 //!
-//! What a plain file cannot give: protection against backups being restored
-//! or the file being copied to another machine. The specification forbids
-//! both; avoiding them is the operator's job (or use rollback-resistant
-//! storage). **Experimental, not audited.**
+//! A second, append-only file (`<state>.log`) records every state written. On
+//! open, a state file that is *behind* that log — a restored backup, the usual
+//! accident — is treated as untrusted and only stateless signatures are made.
+//! It catches that case, not the others: copying the whole folder (state and
+//! log together) to another machine, or restoring both, still escapes it. Real
+//! protection needs storage that cannot be rolled back (a counter in hardware).
+//! **Experimental, not audited.**
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -169,6 +172,33 @@ fn parse(text: &str, pk: &[u8; PUBKEY_SIZE], last: u64) -> Result<State, SignerE
     Ok(state)
 }
 
+/// Whether the state file is behind the append-only log: a restored backup,
+/// which must not sign statefully again. `Exhausted` in the log also means the
+/// state file went backwards. A missing or unreadable log trusts the state file
+/// (it was written by a version that kept none).
+fn behind_the_log(path: &Path, state: State) -> bool {
+    let Ok(log) = fs::read_to_string(sibling(path, ".log")) else {
+        return false;
+    };
+    let mut seen_exhausted = false;
+    let mut highest = 0u64;
+    for line in log.lines() {
+        match line.trim() {
+            "exhausted" => seen_exhausted = true,
+            l => {
+                if let Some(n) = l.strip_prefix("next ").and_then(|n| n.parse::<u64>().ok()) {
+                    highest = highest.max(n);
+                }
+            }
+        }
+    }
+    match state {
+        // Exhaustion is terminal: any "next" after it in the log is a rollback.
+        State::Next(n) => seen_exhausted || n < highest,
+        State::Exhausted | State::Unavailable => false,
+    }
+}
+
 impl Signer {
     fn lock(path: &Path) -> Result<Lock, SignerError> {
         let lock = sibling(path, ".lock");
@@ -200,6 +230,11 @@ impl Signer {
         };
         f.write_all(render(&pk, State::Next(0)).as_bytes())?;
         f.sync_all()?;
+        // The append-only log starts with the same state.
+        let log = sibling(&path, ".log");
+        let mut l = private_options().create_new(true).open(&log)?;
+        l.write_all(b"next 0\n")?;
+        l.sync_all()?;
         sync_dir(&path)?;
         Ok(Signer {
             sk,
@@ -218,7 +253,14 @@ impl Signer {
         let (pk, last) = Self::key_info(&sk)?;
         let lock = Self::lock(&path)?;
         let state = match fs::read_to_string(&path) {
-            Ok(text) => parse(&text, &pk, last)?,
+            Ok(text) => {
+                let state = parse(&text, &pk, last)?;
+                if behind_the_log(&path, state) {
+                    State::Unavailable
+                } else {
+                    state
+                }
+            }
             Err(e)
                 if matches!(
                     e.kind(),
@@ -255,7 +297,24 @@ impl Signer {
         f.sync_all()?;
         drop(f);
         fs::rename(&tmp, &self.path)?;
+        self.append_log(state)?;
         sync_dir(&self.path)
+    }
+
+    /// Appends the state just written to `<state>.log` (best effort: a failure
+    /// here only weakens the rollback check, it never blocks signing).
+    fn append_log(&self, state: State) -> io::Result<()> {
+        let line = match state {
+            State::Next(n) => format!("next {n}\n"),
+            State::Exhausted => "exhausted\n".to_string(),
+            State::Unavailable => return Ok(()),
+        };
+        let mut f = private_options()
+            .append(true)
+            .create(true)
+            .open(sibling(&self.path, ".log"))?;
+        f.write_all(line.as_bytes())?;
+        f.sync_all()
     }
 
     /// Signs `message` (with SHRINCS context `ctx`). Uses the next stateful

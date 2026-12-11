@@ -862,9 +862,11 @@ fn rules(v: &Value) -> Result<Config, String> {
 fn api_flags(v: &Value) -> Result<Value, String> {
     let c = rules(v)?;
     let h = v.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
-    Ok(
-        json!({"consensus": flag_names(c.consensus_flags(h)), "policy": flag_names(c.policy_flags(h))}),
-    )
+    Ok(json!({
+        "consensus": flag_names(c.consensus_flags(h)),
+        "policy": flag_names(c.policy_flags(h)),
+        "warnings": c.warnings(h),
+    }))
 }
 
 fn api_verify(v: &Value) -> Result<Value, String> {

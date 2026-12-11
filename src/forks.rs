@@ -147,6 +147,34 @@ impl Config {
         f
     }
 
+    /// What a human must know before trusting the rules that are on at
+    /// `height`. Empty when everything enabled has a published spec.
+    pub fn warnings(&self, height: u32) -> Vec<&'static str> {
+        let mut w = Vec::new();
+        if self.forks.csfs_pq && height >= self.activation.csfs_pq {
+            w.push(
+                "csfs_pq: NO DRAFT, NO REVIEW. Post-quantum OP_CHECKSIGFROMSTACK is shorproof's \
+                 own idea, written down to be discussed; no BIP proposes it and no network runs it. \
+                 Do not deploy this anywhere that matters.",
+            );
+        }
+        if (self.forks.shrincs && height >= self.activation.shrincs)
+            || (self.forks.checksigmux && height >= self.activation.checksigmux)
+        {
+            w.push(
+                "SHRINCS: the draft leaves the scheme flag byte and the validation cost open; \
+                 the values here are shorproof's (see README, \"Design choices\").",
+            );
+        }
+        if self.forks.shrincsnet && height >= self.activation.shrincsnet {
+            w.push(
+                "shrincsnet: this dialect follows the SHRINCSnet prototype (commit d8b7845), \
+                 not a BIP. Its P-521 and Tripwire rules may change with that prototype.",
+            );
+        }
+        w
+    }
+
     /// Mempool policy flags for a transaction that would be mined at `height`.
     /// Before activation the new opcodes are *discouraged* (not relayed), as
     /// recommended by both BIPs; after activation BIP-119's "future template
@@ -168,6 +196,36 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warnings_flag_what_has_no_spec() {
+        // Nothing on: nothing to warn about.
+        assert!(Config::default().warnings(1_000_000).is_empty());
+        // csfs_pq has no draft: it must say so, and only when it is on.
+        let mut c = Config::default();
+        c.forks.bip360 = true;
+        c.forks.shrincsnet = true;
+        assert!(!c.warnings(0).iter().any(|w| w.contains("csfs_pq")));
+        c.forks.csfs_pq = true;
+        let w = c.warnings(0);
+        assert!(
+            w.iter()
+                .any(|x| x.contains("csfs_pq") && x.contains("NO DRAFT")),
+            "{w:?}"
+        );
+        // The SHRINCSnet dialect and the open SHRINCS constants are stated too.
+        assert!(w.iter().any(|x| x.contains("shrincsnet")), "{w:?}");
+        // Activation height respected: not on before it.
+        c.activation.csfs_pq = 10;
+        assert!(!c.warnings(9).iter().any(|x| x.contains("csfs_pq")));
+        assert!(c.warnings(10).iter().any(|x| x.contains("csfs_pq")));
+        // The published BIPs never warn.
+        let mut b = Config::default();
+        b.forks.bip360 = true;
+        b.forks.bip119 = true;
+        b.forks.bip348 = true;
+        assert!(b.warnings(0).is_empty(), "{:?}", b.warnings(0));
+    }
 
     #[test]
     fn default_is_todays_bitcoin() {

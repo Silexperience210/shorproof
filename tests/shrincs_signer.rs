@@ -178,3 +178,58 @@ fn counter_ranges() {
     assert_eq!(last_counter([FXMSS_SHAPE_UNBALANCED, 0]), None);
     assert_eq!(last_counter([2, 4]), None);
 }
+
+#[test]
+fn restored_state_file_is_refused_and_signs_statelessly() {
+    let dir =
+        std::env::temp_dir().join(format!("shorproof-signer-rollback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("k.state");
+    let sk = key(2);
+    {
+        let mut s = Signer::create(sk, &path).unwrap();
+        assert_eq!(s.state(), State::Next(0));
+        s.sign(&[1u8; 32], b"").unwrap(); // counter 0 -> state Next(1)
+    }
+    let saved = std::fs::read_to_string(&path).unwrap();
+    {
+        let mut s = Signer::open(sk, &path).unwrap();
+        assert_eq!(s.state(), State::Next(1));
+        s.sign(&[2u8; 32], b"").unwrap(); // counter 1 -> state Next(2)
+    }
+    // Put the old state file back, as a restored backup would.
+    std::fs::write(&path, &saved).unwrap();
+    let mut s = Signer::open(sk, &path).unwrap();
+    assert_eq!(
+        s.state(),
+        State::Unavailable,
+        "a state file behind its log must not sign statefully again"
+    );
+    // Drop it before reopening: the lock is per signer.
+
+    // It still signs, statelessly, and the signature verifies.
+    let sig = s.sign(&[3u8; 32], b"").unwrap();
+    assert!(
+        sig.len() > 5_000,
+        "expected the stateless size, got {}",
+        sig.len()
+    );
+    assert!(shrincs::verify(
+        &[3u8; 32],
+        &sig,
+        b"",
+        &shrincs::pubkey_from_seckey(&sk)
+    ));
+    drop(s);
+
+    // A state whose log says "exhausted" is a rollback too.
+    let log = dir.join("k.state.log");
+    let mut l = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    use std::io::Write;
+    l.write_all(b"exhausted\n").unwrap();
+    std::fs::write(&path, &saved).unwrap();
+    assert_eq!(Signer::open(sk, &path).unwrap().state(), State::Unavailable);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -18,6 +18,14 @@ proposals:
 | `bip119` | `OP_CHECKTEMPLATEVERIFY` | [BIP-119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki) |
 | `bip348` | `OP_CHECKSIGFROMSTACK` (tapscript 0xc0) | [BIP-348](https://github.com/bitcoin/bips/blob/master/bip-0348.md) |
 
+### What has a spec, and what does not
+
+| Status | Switches | What it means |
+|---|---|---|
+| **BIP number** | `bip360`, `bip119`, `bip348` | A published BIP. The rules here follow it; disagreements are bugs. |
+| **Draft** | `checksigmux`, `shrincs`, `shrincsnet` | A draft or a running dialect, pinned to a commit (versions below). May change; the pin is in this README. |
+| **No draft — research** | `csfs_pq` | **Nobody has proposed this.** It is shorproof's own idea, written down to be discussed: a post-quantum `OP_CHECKSIGFROMSTACK` so that an oracle's attestations survive a quantum computer. It is off by default, it has no BIP, no reviewer and no test network running it, and the `flags` command prints a warning whenever it is enabled. Treat it as an experiment, not as a proposal to deploy. |
+
 It started from James O'Beirne's *"Happy to run an alternate implementation
 that just puts the opcodes in the bag"* (10 Dec 2026). The idea is the same:
 every proposal is a switch with its own activation height, like libbitcoin's
@@ -301,8 +309,9 @@ shorproof and through Core's own C++ interpreter (`libbitcoinconsensus` v26):
 There were **0 disagreements**. Core has no P2MR or CTV, so this checks the
 "forks off" baseline that everything else builds on.
 
-Script flags are 64-bit since `csfs_pq` (bit 32). The Floresta integration
-keeps Floresta's 32-bit flags and refuses a config that enables `csfs_pq`.
+Script flags are 64-bit since `csfs_pq` (bit 32). The Floresta patch passes
+64-bit flags through, so `csfs_pq` is enforced there too
+(`integrations/floresta/`, 225 floresta-chain tests).
 
 **Inside a real node.** `integrations/floresta/` patches
 [Floresta](https://github.com/vinteumorg/Floresta) (Rust, Utreexo) to use

@@ -454,6 +454,9 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 flag_names(o.config.consensus_flags(o.height))
             );
             println!("policy:    {}", flag_names(o.config.policy_flags(o.height)));
+            for w in o.config.warnings(o.height) {
+                eprintln!("warning: {w}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         "verify" => {

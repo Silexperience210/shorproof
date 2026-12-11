@@ -558,3 +558,36 @@ fn ui_spend_builds_a_valid_p2mr_spend() {
     assert_eq!(st, 422, "{e}");
     assert!(e["error"].as_str().unwrap().contains("--node-datadir"));
 }
+
+#[test]
+fn ui_rules_warn_about_the_switch_without_a_spec() {
+    let s = start();
+    // Published BIPs: no warning.
+    let (st, r) = api(
+        &s,
+        "flags",
+        json!({"toml": "[forks]\nbip360 = true\nbip119 = true\n"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["warnings"].as_array().unwrap().len(), 0, "{r}");
+
+    // csfs_pq is shorproof's own idea: the page must say it out loud.
+    let (st, r) = api(
+        &s,
+        "flags",
+        json!({"toml": "[forks]\nbip360 = true\nshrincsnet = true\ncsfs_pq = true\n"}),
+    );
+    assert_eq!(st, 200, "{r}");
+    let w: Vec<&str> = r["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(
+        w.iter()
+            .any(|x| x.contains("csfs_pq") && x.contains("NO DRAFT")),
+        "{w:?}"
+    );
+    assert!(w.iter().any(|x| x.contains("shrincsnet")), "{w:?}");
+}
