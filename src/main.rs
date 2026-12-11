@@ -6,7 +6,8 @@
 //!              [--config forks.toml] [--height N] [--policy]
 //! shorproof flags [--config forks.toml] [--height N]
 //! shorproof p2mr [--hrp bc|tb|bcrt] [c2:]<leaf-script-hex>...
-//! shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>]
+//! shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--state FILE]
+//! shorproof shrincs-sign --key KEYFILE --state FILE --msg <hex> [--ctx <hex>]
 //! ```
 
 #![allow(clippy::manual_is_multiple_of)]
@@ -29,7 +30,8 @@ USAGE:
   shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--spent ...] [--config FILE] [--height N] [--policy]
   shorproof flags [--config FILE] [--height N]
   shorproof p2mr [--hrp bc|tb|bcrt] [c2:]<leaf-script-hex>...   (BIP-360 output; c2: = CHECKSIGMUX leaf)
-  shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>]  (EXPERIMENTAL post-quantum key)
+  shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--state FILE]  (EXPERIMENTAL post-quantum key)
+  shorproof shrincs-sign --key KEYFILE --state FILE --msg <hex> [--ctx <hex>]  (signs, managing the state counter)
 
 Without --config, every fork is OFF (today's Bitcoin rules)."
     );
@@ -182,13 +184,14 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
         "shrincs-keygen" => {
             use shorproof::shrincs;
-            let (mut depth, mut balanced, mut seed) = (None, false, None);
+            let (mut depth, mut balanced, mut seed, mut state) = (None, false, None, None);
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "--depth" => depth = it.next().and_then(|d| d.parse::<u8>().ok()),
                     "--balanced" => balanced = true,
                     "--seed" => seed = Some(hexd(it.next().ok_or("--seed needs a value")?)?),
+                    "--state" => state = Some(it.next().ok_or("--state needs a file")?.clone()),
                     other => return Err(format!("unknown argument {other}")),
                 }
             }
@@ -235,9 +238,50 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                 "stateful signatures: {leaves} (state counter 0..{}), then stateless",
                 leaves - 1
             );
+            if let Some(path) = state {
+                shorproof::shrincs_signer::Signer::create(sk, &path)
+                    .map_err(|e| format!("state file {path}: {e:?}"))?;
+                println!("state file:     {path} (counter 0; never copy, back up or restore it)");
+            }
             eprintln!(
                 "WARNING: experimental, not audited. Never reuse a state counter. Regtest/signet only."
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        "shrincs-sign" => {
+            use shorproof::shrincs_signer::{Signer, State};
+            let (mut key, mut state, mut msg, mut ctx) = (None, None, None, Vec::new());
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                let v = it.next().ok_or(format!("{a} needs a value"))?;
+                match a.as_str() {
+                    "--key" => key = Some(v.clone()),
+                    "--state" => state = Some(v.clone()),
+                    "--msg" => msg = Some(hexd(v)?),
+                    "--ctx" => ctx = hexd(v)?,
+                    other => return Err(format!("unknown argument {other}")),
+                }
+            }
+            // The secret key is read from a file, never from the command line
+            // (which would leak it into shell history and process lists).
+            let key = key.ok_or("--key KEYFILE (file holding the secret key hex) is required")?;
+            let sk_hex = std::fs::read_to_string(&key).map_err(|e| format!("{key}: {e}"))?;
+            let sk: [u8; shorproof::shrincs::SECKEY_SIZE] = hexd(sk_hex.trim())?
+                .try_into()
+                .map_err(|_| "the key file must hold an 82-byte secret key in hex")?;
+            let state = state.ok_or("--state FILE is required")?;
+            let msg = msg.ok_or("--msg <hex> is required")?;
+            let mut signer = Signer::open(sk, &state).map_err(|e| format!("{e:?}"))?;
+            let mode = match signer.state() {
+                State::Next(n) => format!("stateful, counter {n}"),
+                State::Exhausted => "stateless (all stateful leaves used)".into(),
+                State::Unavailable => {
+                    "stateless (no trustworthy state file: stateful signing refused)".into()
+                }
+            };
+            let sig = signer.sign(&msg, &ctx).map_err(|e| format!("{e:?}"))?;
+            println!("{}", hexe(&sig));
+            eprintln!("{} bytes, {mode}", sig.len());
             Ok(ExitCode::SUCCESS)
         }
         "flags" => {

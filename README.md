@@ -61,6 +61,7 @@ element limit. That is why leaf 0xc2 raises it to 6 000.
 |---|---:|---|
 | **SHRINCS `keygen.csv` / `signatures_valid.csv`**, rebuilt byte for byte and matched against the official SHA-256 fingerprints | 6 keys / 6 signatures | SHRINCS repo @ `4a01ad5` |
 | **CHECKSIGMUX + SHRINCS end-to-end spends** (stateful, stateless, hybrid, 1-of-2, CTV, activation, policy, 6000-byte limit, sigops budget) | 8 tests | this repo |
+| **Stateful signer** (`shrincs_signer`): no leaf reuse, persist-before-return, restart, no reset, lost/corrupt state → stateless, wrong key, lock, failed write signs nothing; 6 injected bugs caught | 6 tests | this repo |
 | **Shareable CHECKSIGMUX vectors** `tests/data/checksigmux/vectors.json`: signed transactions + flags + expected result, for other implementations (the drafts list theirs as TBD) | 24 cases | this repo |
 | BIP-360 construction (trees, roots, `bc1z` addresses, control blocks) | 13 trees | bitcoin/bips |
 | BIP-360 spends: valid inputs / sighashes / invalid spends (exact error) | 12 / 10 / 11 | bitcoin/bips |
@@ -163,14 +164,27 @@ verify_transaction(&tx, &spent_outputs, cfg.consensus_flags(height))?; // block 
 verify_transaction(&tx, &spent_outputs, cfg.policy_flags(height))?;    // mempool policy
 ```
 
-SHRINCS on its own: `shorproof::shrincs::{keygen, sign, verify}`. Signing is
-there to build test transactions. It is not constant time, and a real signer
-must persist its state counter before every stateful signature.
+SHRINCS on its own: `shorproof::shrincs::{keygen, sign, verify}` (raw
+functions: the caller supplies the state counter) and
+`shorproof::shrincs_signer::Signer`, which manages the counter the way the
+SHRINCS spec's "On Managing State" requires:
+
+* the counter is written to disk (fsync, atomic rename) **before** a stateful
+  signature is returned, and the last leaf is marked *exhausted* first;
+* a missing, damaged or out-of-range state file means **stateless only**,
+  never "start again at 0"; `Signer::create` refuses to overwrite a state file;
+* the state file is bound to its public key, and a lock file stops two
+  signers from using it at once.
+
+A plain file cannot stop someone from restoring an old backup or copying it
+to another machine. The spec forbids both, so don't. None of this is constant
+time or audited.
 
 ### CLI
 
 ```
-$ shorproof shrincs-keygen --depth 8            # EXPERIMENTAL post-quantum key + ready c2 leaf
+$ shorproof shrincs-keygen --depth 8 --state k.state   # EXPERIMENTAL post-quantum key + c2 leaf + state file
+$ shorproof shrincs-sign --key k.hex --state k.state --msg <hex>   # stateful while it is safe, then stateless
 $ shorproof p2mr --hrp bcrt c2:<leaf-hex> <c0-leaf-hex>…   # P2MR address + control blocks
 $ shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.example.toml] [--height N] [--policy]
 $ shorproof flags --config forks.example.toml

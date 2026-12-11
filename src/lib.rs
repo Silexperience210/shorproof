@@ -36,6 +36,7 @@ pub mod opcodes;
 pub mod p2mr;
 pub mod script;
 pub mod shrincs;
+pub mod shrincs_signer;
 pub mod sighash;
 pub mod tx;
 
