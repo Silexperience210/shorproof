@@ -25,7 +25,10 @@ fn main() {
     let ppk = shorproof::p521::pubkey(&psk).unwrap();
     let psig = shorproof::p521::sign(&psk, &msg).unwrap();
     let p521 = time(300, || shorproof::p521::verify(&psig, &ppk, &msg));
-    println!("p-521 schnorr verify      {p521:8.1} us  = {:6.1} secp256k1 schnorr", p521 / schnorr);
+    println!(
+        "p-521 schnorr verify      {p521:8.1} us  = {:6.1} secp256k1 schnorr",
+        p521 / schnorr
+    );
 
     for (shape, depth, ctrs) in [
         (shrincs::FXMSS_SHAPE_UNBALANCED, 8u8, vec![0u64, 7]),

@@ -1,0 +1,167 @@
+# Installing shorproof
+
+> **En bref (FR)** — Sur Linux ou macOS : `git clone https://github.com/Silexperience210/shorproof && cd shorproof && ./scripts/install.sh`.
+> Le script vérifie Rust et le compilateur C, compile, lance les tests, puis installe la commande `shorproof`.
+> Code expérimental : **uniquement regtest ou signet, jamais de vrais fonds.**
+
+## 1. Requirements
+
+| What | Why | How to get it |
+|---|---|---|
+| Linux or macOS (Windows: use WSL2) | tested on Linux x86-64 | |
+| `git` | to clone | `sudo apt install git` / `xcode-select --install` |
+| A C compiler | libsecp256k1 is built from C | `sudo apt install build-essential` / `xcode-select --install` |
+| Rust **1.85 or newer** | edition 2024 | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
+| ~2 GB of disk, 2+ cores | build + tests | |
+
+Optional:
+
+* Python 3 to re-check transactions from SHRINCSnet (§6).
+* Nightly Rust and `cargo-fuzz` for fuzzing (§8). The install script sets
+  them up with `--with-fuzz`.
+
+## 2. One-command install
+
+```sh
+git clone https://github.com/Silexperience210/shorproof
+cd shorproof
+./scripts/install.sh            # build + full test suite + install the CLI
+```
+
+The script stops at the first problem, with a message saying what to do.
+Options:
+
+| Option | Effect |
+|---|---|
+| `--no-test` | skip the test suite (it takes a few minutes) |
+| `--no-install` | build and test only; the binary stays in `target/release/` |
+| `--install-rust` | install Rust with rustup if it is missing |
+| `--with-fuzz` | also install nightly Rust and `cargo-fuzz` |
+
+The script never touches anything outside the repository, except for
+`~/.cargo/bin/shorproof` and, with `--install-rust`, the rustup install.
+
+## 3. Manual install (what the script does)
+
+```sh
+cargo build --release --locked
+cargo test --release --locked --features parallel   # expect "0 failed" on every line
+cargo install --path . --locked                      # puts `shorproof` in ~/.cargo/bin
+shorproof --help
+```
+
+Uninstall: `cargo uninstall shorproof`.
+
+## 4. Check that it works
+
+```sh
+shorproof flags --config forks.example.toml
+shorproof shrincs-keygen --depth 2 --seed 000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+```
+
+The second command must print a `public key:` line and a ready-made `c2`
+leaf. With this fixed seed the output is always the same (for tests only,
+**never use a fixed seed for a real key**).
+
+## 5. Use it
+
+### Choose your rules
+
+Copy `forks.example.toml` and switch on what you want. Everything is **off**
+by default, which means today's Bitcoin rules.
+
+```toml
+[forks]
+bip360 = true        # P2MR outputs
+# pick ONE dialect for P2MR leaf 0xc2:
+shrincsnet = true    # as run on the public SHRINCSnet signet (SHRINCS, P-521, hybrids, Tripwire)
+# checksigmux = true # or the pqc-workgroup CHECKSIGMUX draft
+# shrincs = true     #   + SHRINCS as a CHECKSIGMUX scheme
+csfs_pq = false      # experimental post-quantum CSFS (needs shrincsnet)
+bip119 = true        # CTV
+bip348 = true        # CSFS (tapscript)
+
+[activation]         # block height from which each rule applies (default 0)
+bip360 = 0
+shrincsnet = 0
+```
+
+The tool refuses inconsistent configs. For example, `shrincsnet` and
+`checksigmux` define leaf 0xc2 differently, so they cannot both be on.
+
+### Command line
+
+```sh
+# A post-quantum (SHRINCS) key: secret key in an owner-only file, state counter file
+shorproof shrincs-keygen --depth 8 --key-out my.key --state my.state
+# Sign 32 bytes (hex); uses a stateful leaf while it is safe, then stateless
+shorproof shrincs-sign --key my.key --state my.state --msg <64-hex-chars>
+# Build a P2MR address from leaves (c2: PQC leaf, c4: ECC leaf, c0: tapscript)
+shorproof p2mr --hrp bcrt c2:<leaf-hex> c4:<leaf-hex>
+# Validate a transaction against the outputs it spends
+shorproof verify --tx <tx-hex> --spent <scriptPubKey-hex>:<sats> --config my-forks.toml [--policy]
+```
+
+**Never copy, back up or restore a state file** (`my.state`). Reusing a SHRINCS
+state counter lets others forge signatures. If the state file is lost, the
+signer falls back to larger stateless signatures by itself.
+
+### As a Rust library
+
+```toml
+[dependencies]
+shorproof = { git = "https://github.com/Silexperience210/shorproof" }
+```
+
+```rust
+let cfg = shorproof::forks::Config::from_toml(&std::fs::read_to_string("my-forks.toml")?)?;
+shorproof::verify_transaction(&tx, &spent_outputs, cfg.consensus_flags(height))?;
+```
+
+## 6. Re-check real SHRINCSnet transactions yourself
+
+```sh
+python3 scripts/fetch_shrincsnet_sample.py sample.json      # ~6000 txs from the public explorer
+cargo run --release --example verify_blocks -- sample.json shrincsnet
+```
+
+Expected output: every transaction accepted ("0 rejected"), and every
+tampered copy rejected ("N/N").
+
+## 7. Inside the Floresta node
+
+See [`integrations/floresta/README.md`](integrations/floresta/README.md). In
+short:
+
+1. Apply `0001-floresta-chain-add-shorproof-script-validation-backend.patch`
+   on Floresta `29f8ea2` with `git am`.
+2. Run the tests with:
+
+```sh
+cargo test -p floresta-chain --no-default-features --features shorproof,flat-chainstore,test-utils --release
+```
+
+All 224 tests should pass. `csfs_pq` is not supported there yet.
+
+## 8. Fuzzing (optional)
+
+```sh
+./scripts/install.sh --no-test --no-install --with-fuzz
+cd fuzz
+cargo run --release --example fuzz_seeds --manifest-path ../Cargo.toml   # seed inputs
+cargo +nightly fuzz run -O -s none shrincs_mutate -- -max_total_time=600
+```
+
+Targets: `shrincs_verify`, `shrincs_mutate`, `checksigmux_softfork`,
+`p521_mutate`, `shrincsnet_dialect`. A crash leaves a file in
+`fuzz/artifacts/`. Please report it.
+
+## 9. Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `rustc X is too old` / `requires rustc 1.85` | `rustup update stable` |
+| `failed to run custom build command for secp256k1-sys` | install a C compiler (`build-essential`) |
+| Tests seem stuck | they are slow in debug mode: always use `--release` |
+| `shorproof: command not found` | add `~/.cargo/bin` to `PATH` (`. ~/.cargo/env`) |
+| `Locked(...)` from `shrincs-sign` | another signer runs, or one crashed. Check that none runs, then delete the `.lock` file |

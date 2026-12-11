@@ -5,8 +5,8 @@
 //! shorproof verify --tx <tx-hex> --spent <scriptpubkey-hex>:<sats> [--spent ...]
 //!              [--config forks.toml] [--height N] [--policy]
 //! shorproof flags [--config forks.toml] [--height N]
-//! shorproof p2mr [--hrp bc|tb|bcrt] [c2:]<leaf-script-hex>...
-//! shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--state FILE]
+//! shorproof p2mr [--hrp bc|tb|bcrt] [c0:|c2:|c4:]<leaf-script-hex>...
+//! shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--key-out FILE] [--state FILE]
 //! shorproof shrincs-sign --key KEYFILE --state FILE --msg <hex> [--ctx <hex>]
 //! ```
 
@@ -22,15 +22,15 @@ use shorproof::forks::Config;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "shorproof — Bitcoin script engine with quantum protection (P2MR, CHECKSIGMUX, SHRINCS),
-CTV and CSFS, every soft fork behind a [forks] switch
+        "shorproof — Bitcoin script engine with quantum protection (P2MR, SHRINCS, P-521,
+CHECKSIGMUX and SHRINCSnet dialects), CTV and CSFS, every soft fork behind a [forks] switch
 
 USAGE:
   shorproof ctv-hash <tx-hex> [input-index]
   shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--spent ...] [--config FILE] [--height N] [--policy]
   shorproof flags [--config FILE] [--height N]
-  shorproof p2mr [--hrp bc|tb|bcrt] [c2:]<leaf-script-hex>...   (BIP-360 output; c2: = CHECKSIGMUX leaf)
-  shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--state FILE]  (EXPERIMENTAL post-quantum key)
+  shorproof p2mr [--hrp bc|tb|bcrt] [c0:|c2:|c4:]<leaf-script-hex>...   (P2MR output; c2: PQC leaf, c4: SHRINCSnet ECC leaf)
+  shorproof shrincs-keygen --depth N [--balanced] [--seed <96-hex>] [--key-out FILE] [--state FILE]  (EXPERIMENTAL post-quantum key)
   shorproof shrincs-sign --key KEYFILE --state FILE --msg <hex> [--ctx <hex>]  (signs, managing the state counter)
 
 Without --config, every fork is OFF (today's Bitcoin rules)."
@@ -158,6 +158,11 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                         shorproof::interpreter::TAPROOT_LEAF_CHECKSIGMUX,
                         hexd(h)?,
                     ));
+                } else if let Some(h) = a.strip_prefix("c4:") {
+                    leaves.push(shorproof::p2mr::Tree::leaf_with_version(
+                        shorproof::interpreter::P2MR_LEAF_ECC,
+                        hexd(h)?,
+                    ));
                 } else {
                     leaves.push(shorproof::p2mr::Tree::leaf(hexd(
                         a.strip_prefix("c0:").unwrap_or(a),
@@ -184,7 +189,8 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
         "shrincs-keygen" => {
             use shorproof::shrincs;
-            let (mut depth, mut balanced, mut seed, mut state) = (None, false, None, None);
+            let (mut depth, mut balanced, mut seed, mut state, mut key_out) =
+                (None, false, None, None, None::<String>);
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match a.as_str() {
@@ -192,6 +198,9 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
                     "--balanced" => balanced = true,
                     "--seed" => seed = Some(hexd(it.next().ok_or("--seed needs a value")?)?),
                     "--state" => state = Some(it.next().ok_or("--state needs a file")?.clone()),
+                    "--key-out" => {
+                        key_out = Some(it.next().ok_or("--key-out needs a file")?.clone())
+                    }
                     other => return Err(format!("unknown argument {other}")),
                 }
             }
@@ -227,7 +236,23 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             } else {
                 depth as u128 + 1
             };
-            println!("secret key:     {}", hexe(&sk));
+            match &key_out {
+                Some(path) => {
+                    // Owner-only file, created fresh (never overwrites a key).
+                    let mut o = std::fs::OpenOptions::new();
+                    o.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        o.mode(0o600);
+                    }
+                    let mut f = o.open(path).map_err(|e| format!("{path}: {e}"))?;
+                    std::io::Write::write_all(&mut f, format!("{}\n", hexe(&sk)).as_bytes())
+                        .map_err(|e| format!("{path}: {e}"))?;
+                    println!("secret key:     written to {path} (mode 600; not shown)");
+                }
+                None => println!("secret key:     {}", hexe(&sk)),
+            }
             println!("public key:     {}", hexe(&pk));
             println!("mux public key: {}  (flag 0x01 = SHRINCS)", hexe(&mux_key));
             println!("c2 leaf:        c2:{}", hexe(&leaf));

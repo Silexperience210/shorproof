@@ -27,6 +27,9 @@ Bitcoin Core.
 > enforce can be split off the network. Use regtest or signet. Do not secure
 > real funds with it.
 
+**Install:** see [INSTALL.md](INSTALL.md) (one command: `./scripts/install.sh`).
+AI agents working on this repository: read [AGENTS.md](AGENTS.md) first.
+
 ## What a quantum-safe output looks like
 
 One P2MR output, several leaves, nothing exposed until spend:
@@ -42,6 +45,12 @@ leaf 0xc0:  <x-only key> OP_CHECKSIG                                         tod
 The **hybrid** leaf is the conservative choice: if secp256k1 breaks, the
 SHRINCS half still holds; if SHRINCS had a flaw, the Schnorr half still holds.
 All five shapes are spent end to end in `tests/checksigmux.rs`.
+
+These are the CHECKSIGMUX-dialect shapes (`checksigmux` + `shrincs`). In the
+SHRINCSnet dialect (`shrincsnet`), a hybrid is a single key instead: type
+0x03 (SHRINCS + P-521) or 0x07 (+ secp256k1), checked with one signature
+made of the parts. P-521 keys go in 0xc4 leaves, and every check costs 50
+units.
 
 SHRINCS is stateful for small signatures, with a stateless fallback:
 
@@ -235,9 +244,10 @@ reviewers can disagree with something precise:
 4. **SHRINCS context string: empty.** The message is the BIP-341/342
    signature hash. It is already domain-separated by the `TapSighash` tag,
    the leaf hash, and `key_version` = scheme flag.
-5. **`OP_CHECKSIGFROMSTACK` in 0xc2: still `OP_SUCCESS204`.** BIP-348 only
-   defines it for 0xc0, and the 0xc2 draft leaves that open. A post-quantum
-   CSFS (SHRINCS over an arbitrary message) is a natural next proposal.
+5. **`OP_CHECKSIGFROMSTACK` in CHECKSIGMUX 0xc2 leaves: still
+   `OP_SUCCESS204`.** BIP-348 only defines it for 0xc0, and the 0xc2 draft
+   leaves that open. In SHRINCSnet leaves, the experimental `csfs_pq` switch
+   defines a post-quantum CSFS (see above).
 6. **0xc2 only inside P2MR.** P2TR's key path exposes a key to Shor anyway.
 7. **Policy:** a reserved flag byte is refused for relay even with an empty
    signature, like unknown key types in 0xc0. Before activation, 0xc2 leaves
@@ -288,30 +298,41 @@ time or audited.
 ### CLI
 
 ```
-$ shorproof shrincs-keygen --depth 8 --state k.state   # EXPERIMENTAL post-quantum key + c2 leaf + state file
-$ shorproof shrincs-sign --key k.hex --state k.state --msg <hex>   # stateful while it is safe, then stateless
-$ shorproof p2mr --hrp bcrt c2:<leaf-hex> <c0-leaf-hex>…   # P2MR address + control blocks
+$ shorproof shrincs-keygen --depth 8 --key-out k.key --state k.state   # EXPERIMENTAL post-quantum key + c2 leaf + state file
+$ shorproof shrincs-sign --key k.key --state k.state --msg <hex>   # stateful while it is safe, then stateless
+$ shorproof p2mr --hrp bcrt c2:<leaf-hex> c4:<leaf-hex> <c0-leaf-hex>…   # P2MR address + control blocks
 $ shorproof verify --tx <tx-hex> --spent <spk-hex>:<sats> [--config forks.example.toml] [--height N] [--policy]
 $ shorproof flags --config forks.example.toml
 $ shorproof ctv-hash <tx-hex> [input-index]
 ```
 
-## Not done yet
+## Known limits and next steps
 
-* **Signet.** Run a node with these rules on a dedicated signet, then sync
-  Floresta against it. That needs P2P access, which this build environment
-  does not have.
-* **P-521**, the second signature in the Delving "cryptography upgrade"
-  design. It needs its own 0xc2 flag and a BIP.
-* **Upstreaming the vectors.** `tests/data/checksigmux/vectors.json` could be
-  offered to the pqc-workgroup drafts, once the SHRINCS flag byte and cost
-  are settled there.
+* **Not reviewed, not audited.** Signing code (SHRINCS, P-521) is not
+  constant time; the P-521 signer is test-only.
+* **Drafts move.** The SHRINCSnet dialect follows `shrincsnet/bitcoin-dev`
+  @ `d8b7845`; CHECKSIGMUX follows the pqc-workgroup drafts @ `81bcdb2`;
+  SHRINCS follows the draft @ `4a01ad5`. Any of them may change.
+* **Script rules only.** Witness-size standardness (`IsWitnessStandard`-style
+  rules, e.g. SHRINCSnet's 197-byte ECC element limit) is node policy and is
+  not implemented here.
+* **Tripwire.** shorproof provides the `P2MR_ECC_DISABLED` flag and the
+  Tripwire output (`p2mr::shrincsnet_tripwire_script_pubkey`). Watching the
+  chain for the Tripwire spend is the node's job.
+* **Live signet sync.** Running Floresta + shorproof as a full SHRINCSnet
+  node (custom signet challenge, P2P) has not been tried yet. Transactions
+  from its chain are validated offline (above).
+* **Floresta + `csfs_pq`.** Not wired in: Floresta threads 32-bit flags.
+* **Upstreaming.** The CHECKSIGMUX vectors could be offered to the
+  pqc-workgroup drafts once the SHRINCS flag byte and cost are settled there.
 
 ## License
 
 MIT. The interpreter is a port of Bitcoin Core (MIT, © The Bitcoin Core
 developers). Test vectors are from Bitcoin Core, bitcoin/bips, Bitcoin
-Inquisition and the SHRINCS repository.
+Inquisition, the SHRINCS repository and shrincsnet/bitcoin-dev (MIT);
+`tests/data/shrincsnet/mined_sample.json` holds transactions mined on the
+SHRINCSnet signet.
 
 ---
 
@@ -324,9 +345,14 @@ Inquisition and the SHRINCS repository.
   signature
 * **signatures SHRINCS** post-quantiques, à base de hachage, utilisables seules
   ou **en hybride avec Schnorr**
+* **le dialecte SHRINCSnet** : les règles du réseau de test public SHRINCSnet
+  (SHRINCS, **P-521**, clés hybrides, Tripwire). Shorproof valide les vraies
+  transactions minées sur ce réseau.
+* **un CSFS post-quantique** expérimental (proposition, pas encore de BIP)
 
 CTV et CSFS sont aussi présents. Chaque règle s'active séparément dans
-`[forks]`, et tout est désactivé par défaut.
+`[forks]`, et tout est désactivé par défaut. Installation : voir
+[INSTALL.md](INSTALL.md).
 
 **Fiabilité.** Le SHRINCS de Shorproof reproduit **à l'octet près** les
 fichiers de test officiels. Il passe tous les vecteurs de Core, des BIP et

@@ -249,3 +249,49 @@ fn mined_on_shrincsnet() {
     }
     assert!(txs.len() >= 30 && ecc >= 3, "{} txs, {ecc} ECC", txs.len());
 }
+
+/// The Tripwire output: 34-byte P2MR script of two identical 0xc4 leaves
+/// `<NUMS key> OP_CHECKSIG`; spending attempts reach the (unsatisfiable) key check.
+#[test]
+fn tripwire_output() {
+    use shorproof::p2mr::{self, Tree};
+    let key = p521::tripwire_key();
+    let spk = p2mr::shrincsnet_tripwire_script_pubkey(&key);
+    assert_eq!((spk.len(), spk[0], spk[1]), (34, 0x52, 0x20));
+    let leaf = [&[66u8][..], &key, &[0xac]].concat();
+    let tree = Tree::branch(
+        Tree::leaf_with_version(0xc4, leaf.clone()),
+        Tree::leaf_with_version(0xc4, leaf.clone()),
+    );
+    assert_eq!(p2mr::script_pubkey(&tree.hash()), spk);
+
+    let spent = [TxOut {
+        value: bitcoin::Amount::from_sat(1),
+        script_pubkey: bitcoin::ScriptBuf::from_bytes(spk),
+    }];
+    let mut tx: Transaction = deserialize(&h(&Value::String(
+        "02000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000015100000000".into(),
+    )))
+    .unwrap();
+    let cb = tree.control_blocks().unwrap().remove(0);
+    let fl = flags::MANDATORY | flags::P2MR | flags::SHRINCSNET;
+    // Empty signature: the commitment checks out and CHECKSIG returns false.
+    tx.input[0].witness = bitcoin::Witness::from_slice(&[vec![], leaf.clone(), cb.clone()]);
+    assert_eq!(
+        verify_transaction(&tx, &spent, fl),
+        Err(shorproof::VerifyError::Script {
+            input: 0,
+            error: shorproof::error::ScriptError::EvalFalse
+        })
+    );
+    // A forged P-521 signature fails; after the trip, the leaf is disabled.
+    tx.input[0].witness = bitcoin::Witness::from_slice(&[vec![7; 132], leaf, cb]);
+    assert!(verify_transaction(&tx, &spent, fl).is_err());
+    assert_eq!(
+        verify_transaction(&tx, &spent, fl | flags::P2MR_ECC_DISABLED),
+        Err(shorproof::VerifyError::Script {
+            input: 0,
+            error: shorproof::error::ScriptError::P2mrEccDisabled
+        })
+    );
+}

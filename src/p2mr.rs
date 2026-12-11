@@ -120,3 +120,16 @@ pub fn address(root: &[u8; 32], hrp: KnownHrp) -> String {
     let program = WitnessProgram::new(WitnessVersion::V2, root).expect("32-byte v2 program");
     Address::from_witness_program(program, hrp).to_string()
 }
+
+/// SHRINCSnet's Tripwire output for a P-521 key (normally
+/// [`crate::p521::tripwire_key`], whose secret nobody knows): a P2MR tree of
+/// two identical 0xc4 leaves `<key> OP_CHECKSIG`. A transaction spending it
+/// proves that someone can break P-521; nodes then set
+/// [`crate::flags::P2MR_ECC_DISABLED`] from the next block on.
+pub fn shrincsnet_tripwire_script_pubkey(p521_pubkey: &[u8; 66]) -> Vec<u8> {
+    let mut leaf = Vec::with_capacity(68);
+    crate::script::push_data(&mut leaf, p521_pubkey);
+    leaf.push(crate::opcodes::OP_CHECKSIG);
+    let lh = crate::interpreter::tapleaf_hash(crate::interpreter::P2MR_LEAF_ECC, &leaf);
+    script_pubkey(&crate::interpreter::tapbranch_hash(&lh, &lh))
+}
