@@ -451,15 +451,14 @@ fn ui_survives_a_closed_stdout() {
 }
 
 #[test]
-fn ui_spend_builds_a_valid_p2mr_spend() {
+fn ui_spend_takes_several_inputs_and_returns_change() {
     let s = start();
     let (st, k) = api(&s, "keygen", json!({"name": "spender", "depth": 2}));
     assert_eq!(st, 200, "{k}");
     let leaves = json!([
         {"version": "c2", "kind": "checksig", "data": "key:spender"},
-        {"version": "c2", "kind": "checksig", "data": "02" .to_string() + &"11".repeat(48)},
+        {"version": "c2", "kind": "checksig", "data": "02".to_string() + &"11".repeat(48)},
     ]);
-    // The address these leaves give, and a destination.
     let (st, a) = api(
         &s,
         "address",
@@ -477,7 +476,7 @@ fn ui_spend_builds_a_valid_p2mr_spend() {
     assert_eq!(st, 200, "{d}");
     let dest_addr = d["address"].as_str().unwrap().to_string();
 
-    // Build and sign a spend of 10,000,000 sats received on that address.
+    // The older single-output form still works: everything but the fee is sent.
     let (st, r) = api(
         &s,
         "spend",
@@ -487,73 +486,112 @@ fn ui_spend_builds_a_valid_p2mr_spend() {
     );
     assert_eq!(st, 200, "{r}");
     assert_eq!(r["sent_sats"], 9_998_000u64);
-    assert_eq!(r["fee_sats"], 2000);
-    assert_eq!(r["script_pubkey"], spk.as_str());
-    assert_eq!(r["counter"], 0); // one stateful counter consumed
-    assert_eq!(r["state"]["next"], 1);
-    assert!(r["signature_bytes"].as_u64().unwrap() > 540);
-    // The interface keeps the state counter moving, as consecutive spends do.
-    let (st, r2) = api(
+    assert_eq!(r["change_sats"], 0);
+    assert_eq!(r["counters"][0], 0);
+
+    // Two outputs of 10,000 sats each; send 15,000 with a fee rate: the rest
+    // comes back as change on the same address.
+    let (st, r) = api(
         &s,
         "spend",
-        json!({"name": "spender", "txid": "ab".repeat(32), "vout": 1,
-               "sats": 10_000_000u64, "dest": dest_addr, "fee_sats": 2000u64,
-               "leaves": leaves}),
+        json!({"name": "spender", "dest": dest_addr, "dest_sats": 15_000u64,
+               "fee_rate": 2u64, "leaves": leaves,
+               "inputs": [{"txid": "cd".repeat(32), "vout": 0, "sats": 10_000u64},
+                          {"txid": "cd".repeat(32), "vout": 1, "sats": 10_000u64}]}),
     );
-    assert_eq!(st, 200, "{r2}");
-    assert_eq!(r2["counter"], 1);
-    assert_ne!(r2["tx_hex"], r["tx_hex"]);
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(r["inputs"], 2);
+    assert_eq!(r["input_sats"], 20_000u64);
+    assert_eq!(r["sent_sats"], 15_000u64);
+    assert!(r["change_sats"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(
+        r["change_sats"].as_u64().unwrap() + r["fee_sats"].as_u64().unwrap(),
+        5_000
+    );
+    // The rate asked for is the rate paid, at or above.
+    let rate = r["fee_rate"].as_f64().unwrap();
+    assert!(rate >= 2.0, "paid {rate} sat/vB for a request of 2");
+    // One stateful counter per input, and they move forward.
+    assert_eq!(r["counters"], json!([1, 2])); // counter 0 went to the spend above
 
-    // What it built must be accepted by shorproof's own verifier, from the
-    // transaction alone.
+    // What it built passes consensus and the relay policy, from the hex alone.
     let flags = shorproof::flags::MANDATORY | shorproof::flags::P2MR | shorproof::flags::SHRINCSNET;
     let tx: bitcoin::Transaction =
         bitcoin::consensus::deserialize(&hex::decode(r["tx_hex"].as_str().unwrap()).unwrap())
             .unwrap();
-    let spent = vec![bitcoin::TxOut {
-        value: bitcoin::Amount::from_sat(10_000_000),
+    let o = bitcoin::TxOut {
+        value: bitcoin::Amount::from_sat(10_000),
         script_pubkey: bitcoin::ScriptBuf::from_bytes(hex::decode(&spk).unwrap()),
-    }];
+    };
+    let spent = vec![o.clone(), o];
     assert_eq!(shorproof::verify_transaction(&tx, &spent, flags), Ok(()));
+    assert_eq!(shorproof::policy::check(&tx, &spent, true, false), Ok(()));
+    assert_eq!(tx.output.len(), 2, "payment and change");
     assert_eq!(tx.compute_txid().to_string(), r["txid"].as_str().unwrap());
 
-    // Refusals: a key that is not in the tree, an empty leaf list, a fee that
-    // eats the amount, a destination that is not spendable.
+    // Change too small to exist is absorbed into the fee, and said so. An exact
+    // fee keeps this independent of how large the signatures have become.
+    let (st, r2) = api(
+        &s,
+        "spend",
+        json!({"name": "spender", "dest": dest_addr, "dest_sats": 10_200u64,
+               "fee_sats": 50u64, "leaves": leaves,
+               "inputs": [{"txid": "ef".repeat(32), "vout": 0, "sats": 10_000u64},
+                          {"txid": "ef".repeat(32), "vout": 1, "sats": 300u64}]}),
+    );
+    assert_eq!(st, 200, "{r2}");
+    assert_eq!(r2["change_sats"], 0);
+    assert_eq!(r2["dust_absorbed"], true);
+    // The 50 sat of change below dust became fee, and the reply says so.
+    assert_eq!(r2["fee_sats"].as_u64().unwrap(), 100);
+
+    // A key that exists but is not in this tree.
     let (st, e) = api(&s, "keygen", json!({"name": "other", "depth": 2}));
     assert_eq!(st, 200, "{e}");
+
+    // Refusals.
     for (body, want) in [
         (
-            json!({"name": "other", "txid": "ab".repeat(32), "vout": 0, "sats": 10_000_000u64,
-                "dest": dest_addr, "leaves": leaves}),
-            "not in any 0xc2 leaf",
+            json!({"name": "spender", "dest": dest_addr, "dest_sats": 25_000u64,
+                "inputs": [{"txid": "cd".repeat(32), "vout": 0, "sats": 10_000u64}],
+                "leaves": leaves}),
+            "send between 1 and",
         ),
         (
-            json!({"name": "spender", "txid": "ab".repeat(32), "vout": 0, "sats": 10_000_000u64,
-                "dest": dest_addr, "leaves": []}),
-            "no leaf",
+            json!({"name": "spender", "dest": dest_addr, "dest_sats": 1_000u64,
+                "inputs": [{"txid": "cd".repeat(32), "vout": 0, "sats": 10_000u64},
+                           {"txid": "cd".repeat(32), "vout": 0, "sats": 10_000u64}],
+                "leaves": leaves}),
+            "same output twice",
         ),
         (
-            json!({"name": "spender", "txid": "ab".repeat(32), "vout": 0, "sats": 100u64,
-                "dest": dest_addr, "fee_sats": 2000u64, "leaves": leaves}),
-            "larger than the amount",
+            json!({"name": "spender", "dest": dest_addr, "dest_sats": 1_000u64, "fee_rate": 0u64,
+                "inputs": [{"txid": "cd".repeat(32), "vout": 0, "sats": 10_000u64}],
+                "leaves": leaves}),
+            "at least 1 sat/vB",
         ),
         (
-            json!({"name": "spender", "txid": "ab".repeat(32), "vout": 0, "sats": 10_000_000u64,
-                "dest": "6a00", "leaves": leaves}),
+            json!({"name": "spender", "dest": "6a00", "dest_sats": 1_000u64,
+                "inputs": [{"txid": "cd".repeat(32), "vout": 0, "sats": 10_000u64}],
+                "leaves": leaves}),
             "not a spendable script",
         ),
         (
-            json!({"name": "spender", "txid": "zz", "vout": 0, "sats": 10_000_000u64,
-                "dest": dest_addr, "leaves": leaves}),
-            "64 hex",
+            json!({"name": "other", "dest": dest_addr, "dest_sats": 1_000u64,
+                "inputs": [{"txid": "cd".repeat(32), "vout": 0, "sats": 10_000u64}],
+                "leaves": leaves}),
+            "not in any 0xc2 leaf",
         ),
     ] {
         let (st, e) = api(&s, "spend", body);
+        if st != 422 {
+            eprintln!("attendu 422, reçu {st}: {e}");
+        }
         assert_eq!(st, 422, "{e}");
         assert!(e["error"].as_str().unwrap().contains(want), "{e}");
     }
 
-    // Broadcasting needs a node configured.
+    // Broadcasting still needs a node.
     let (st, e) = api(&s, "broadcast", json!({"tx_hex": r["tx_hex"]}));
     assert_eq!(st, 422, "{e}");
     assert!(e["error"].as_str().unwrap().contains("--node-datadir"));

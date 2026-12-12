@@ -137,15 +137,16 @@ button:disabled { opacity: .55; cursor: wait; }
       <p class="lead" data-i18n="sp_lead"></p>
       <div class="row">
         <div><label data-i18n="sp_key"></label><select id="sp_key"></select></div>
-        <div class="narrow"><label data-i18n="sp_fee"></label><input id="sp_fee" type="number" min="0" value="2000"></div>
+        <div class="narrow"><label data-i18n="sp_fee"></label><input id="sp_fee" type="number" min="1" value="2"></div>
       </div>
       <div class="hint" id="sp_tree"></div>
+      <label data-i18n="sp_inputs"></label>
+      <div id="sp_inputs"></div>
+      <button class="ghost" id="sp_add_in" style="margin-top:10px" data-i18n="sp_add_in"></button>
       <div class="row">
-        <div><label data-i18n="sp_txid"></label><input id="sp_txid" spellcheck="false" placeholder="64 caractères hex"></div>
-        <div class="narrow"><label data-i18n="sp_vout"></label><input id="sp_vout" type="number" min="0" value="0"></div>
+        <div><label data-i18n="sp_dest"></label><input id="sp_dest" spellcheck="false" placeholder="tb1z… (adresse P2MR)"></div>
+        <div class="narrow"><label data-i18n="sp_amount"></label><input id="sp_amount" type="number" min="1" placeholder="15000"></div>
       </div>
-      <label data-i18n="sp_sats"></label><input id="sp_sats" type="number" min="1" placeholder="10000000">
-      <label data-i18n="sp_dest"></label><input id="sp_dest" spellcheck="false" placeholder="tb1z… (adresse P2MR)">
       <button class="go" id="sp_go" data-i18n="sp_build"></button>
       <div id="sp_out"></div>
     </div>
@@ -229,8 +230,12 @@ const T = {
     single_leaf: "Single-leaf tree: SHRINCSnet (BIP 360 0.12) treats it as anyone-can-spend. Add a second leaf for SHRINCSnet.",
     c0_signet: n => `${n} c0 leaf${n > 1 ? "s" : ""}: SHRINCSnet only executes c2 and c4 leaves, so on SHRINCSnet anyone can spend through a c0 leaf. Use c2 (or c4) leaves there.`,
     tab_spend: "Spend", sp_t: "Spend a P2MR output", sp_lead: "Builds and signs a spend of one output with the key of your choice, using the leaves of the Address tab. The signature consumes one stateful counter. shorproof checks the result before showing it.",
-    sp_key: "Key that signs", sp_fee: "Fee (sat)", sp_txid: "Transaction received", sp_vout: "Output",
+    sp_key: "Key that signs", sp_fee: "Fee (sat/vB)", sp_txid: "Transaction received", sp_vout: "Output",
     sp_sats: "Amount received (sat)", sp_dest: "Destination (address or scriptPubKey hex)",
+    sp_inputs: "Outputs to spend, all paying the address of the Address tab",
+    sp_add_in: "+ Add an output", sp_amount: "Amount to send (sat)",
+    sp_change: "Change", sp_sigs_stateful: "stateful signatures", sp_sigs_stateless: "stateless signatures (much larger: higher fee)",
+    sp_absorbed: "change below dust, added to the fee", sp_none: "no output to spend yet",
     sp_build: "Build and sign", sp_broadcast: "Send to the network", sp_no_node: "No node configured: copy the raw transaction and send it yourself (start the interface with --node-datadir to send it from here).",
     sp_tree: n => `Tree of the Address tab: ${n} leaf${n > 1 ? "s" : ""}. The output spent must pay the address shown there.`,
     sp_no_tree: "The Address tab has no leaf yet: build the address first.",
@@ -277,8 +282,12 @@ const T = {
     single_leaf: "Arbre à une seule feuille : SHRINCSnet (BIP 360 0.12) le considère comme dépensable par n'importe qui. Ajoute une deuxième feuille pour SHRINCSnet.",
     c0_signet: n => `${n} feuille${n > 1 ? "s" : ""} c0 : SHRINCSnet n'exécute que les feuilles c2 et c4, donc sur SHRINCSnet n'importe qui peut dépenser par une feuille c0. Utilise des feuilles c2 (ou c4).`,
     tab_spend: "Dépenser", sp_t: "Dépenser une sortie P2MR", sp_lead: "Construit et signe la dépense d'une sortie avec la clé de ton choix, en reprenant les feuilles de l'onglet Adresse. La signature consomme un compteur à état. shorproof vérifie le résultat avant de l'afficher.",
-    sp_key: "Clé qui signe", sp_fee: "Frais (sat)", sp_txid: "Transaction reçue", sp_vout: "Sortie",
+    sp_key: "Clé qui signe", sp_fee: "Frais (sat/o)", sp_txid: "Transaction reçue", sp_vout: "Sortie",
     sp_sats: "Montant reçu (sat)", sp_dest: "Destination (adresse ou scriptPubKey hex)",
+    sp_inputs: "Sorties à dépenser, toutes payées sur l'adresse de l'onglet Adresse",
+    sp_add_in: "+ Ajouter une sortie", sp_amount: "Montant à envoyer (sat)",
+    sp_change: "Monnaie rendue", sp_sigs_stateful: "signatures à état", sp_sigs_stateless: "signatures sans état (bien plus grosses : frais plus élevés)",
+    sp_absorbed: "monnaie sous le seuil de poussière, ajoutée aux frais", sp_none: "aucune sortie à dépenser",
     sp_build: "Construire et signer", sp_broadcast: "Envoyer au réseau", sp_no_node: "Aucun nœud configuré : copie la transaction brute et envoie-la toi-même (démarre l'interface avec --node-datadir pour l'envoyer d'ici).",
     sp_tree: n => `Arbre de l'onglet Adresse : ${n} feuille${n > 1 ? "s" : ""}. La sortie dépensée doit payer l'adresse affichée là-bas.`,
     sp_no_tree: "L'onglet Adresse n'a pas encore de feuille : construis l'adresse d'abord.",
@@ -418,25 +427,54 @@ $("ad_go").onclick = () => busy($("ad_go"), $("ad_out"), async () => {
 });
 
 // ---- Spend
+let sp_inputs = [{ txid: "", vout: 0, sats: "" }];
+function renderSpendInputs() {
+  const box = $("sp_inputs");
+  if (!box) return;
+  box.innerHTML = sp_inputs.length === 0 ? `<div class="hint">${esc(t("sp_none"))}</div>` : sp_inputs.map((i, n) => `<div class="leafrow">
+    <input data-si="${n}" data-f="txid" value="${esc(i.txid)}" placeholder="${t("sp_txid")}" spellcheck="false" style="font-family:var(--mono);font-size:12.5px">
+    <input data-si="${n}" data-f="vout" type="number" min="0" value="${esc(i.vout)}" placeholder="${t("sp_vout")}" style="max-width:90px">
+    <input data-si="${n}" data-f="sats" type="number" min="1" value="${esc(i.sats)}" placeholder="${t("sp_sats")}">
+    <button class="ghost" data-rmi="${n}" title="remove">✕</button></div>`).join("");
+}
 function renderSpendKey() {
   const sel = $("sp_key"), cur = sel.value;
   sel.innerHTML = info.keys.map(k => `<option>${esc(k.name)}</option>`).join("");
   if (cur) sel.value = cur;
   $("sp_tree").textContent = leaves.filter(l => l.data.trim()).length
     ? t("sp_tree", leaves.filter(l => l.data.trim()).length) : t("sp_no_tree");
+  renderSpendInputs();
 }
+$("sp_inputs").addEventListener("input", e => {
+  const el = e.target;
+  if (el.dataset.si !== undefined) sp_inputs[+el.dataset.si][el.dataset.f] = el.value;
+});
+$("sp_inputs").addEventListener("click", e => {
+  const b = e.target.closest("[data-rmi]");
+  if (b) { sp_inputs.splice(+b.dataset.rmi, 1); renderSpendInputs(); }
+});
+$("sp_add_in").onclick = () => { sp_inputs.push({ txid: "", vout: 0, sats: "" }); renderSpendInputs(); };
+
 let last_tx = null;
 $("sp_go").onclick = () => busy($("sp_go"), $("sp_out"), async () => {
   const used = leaves.filter(l => l.data.trim());
   if (!used.length) throw new Error(t("sp_no_tree"));
+  const inputs = sp_inputs.filter(i => i.txid.trim() && i.sats);
+  if (!inputs.length) throw new Error(t("sp_none"));
+  const bad = inputs.findIndex(i => !/^[0-9a-fA-F]{64}$/.test(i.txid.trim()));
+  if (bad >= 0) throw new Error(t("sp_txid") + ` ${bad + 1}`);
   const r = await api("spend", {
-    name: $("sp_key").value, txid: $("sp_txid").value.trim(), vout: +$("sp_vout").value,
-    sats: +$("sp_sats").value, dest: $("sp_dest").value.trim(),
-    fee_sats: +$("sp_fee").value, leaves: used,
+    name: $("sp_key").value, dest: $("sp_dest").value.trim(),
+    dest_sats: +$("sp_amount").value, fee_rate: +$("sp_fee").value,
+    leaves: used,
+    inputs: inputs.map(i => ({ txid: i.txid.trim(), vout: +i.vout, sats: +i.sats })),
   });
   last_tx = r.tx_hex;
-  $("sp_out").innerHTML = `<div class="result ok">${t("sp_sent")}<small>${r.bytes} octets · ${r.fee_sats} sat de frais · signature ${r.signature_bytes} octets · feuille ${r.leaf}${r.counter === null ? "" : " · compteur " + r.counter}</small></div>
+  const sigs = r.signatures === "stateful" ? t("sp_sigs_stateful") : t("sp_sigs_stateless");
+  $("sp_out").innerHTML = `<div class="result ok">${t("sp_sent")}<small>${r.bytes} octets · ${r.fee_sats} sat de frais (${r.fee_rate} sat/o) · ${r.inputs} entrée(s) · ${esc(sigs)} · ${r.counters.filter(c => c !== null).length} compteur(s) consommé(s)</small></div>
     <div class="kv"><div>transaction</div><div>${copyBox(r.txid)}</div>
+    <div>${t("sp_amount")}</div><div>${r.sent_sats} sat</div>
+    <div>${t("sp_change")}</div><div>${r.change_sats} sat${r.dust_absorbed ? " — " + esc(t("sp_absorbed")) : ""}</div>
     <div>scriptPubKey dépensé</div><div>${copyBox(r.script_pubkey)}</div>
     <div>Transaction brute</div><div>${copyBox(r.tx_hex)}</div></div>
     <div id="sp_bc_box">${r.can_broadcast ? `<button class="go" id="sp_bc">${t("sp_broadcast")}</button><div id="sp_bc_out"></div>` : `<div class="hint">${esc(t("sp_no_node"))}</div>`}</div>`;

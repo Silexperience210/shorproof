@@ -682,7 +682,51 @@ fn node_rpc(datadir: &Path, method: &str, params: Value) -> Result<Value, String
     v.get("result").cloned().ok_or("node RPC: no result".into())
 }
 
-/// Builds and signs a P2MR spend of one output, with the key of the page.
+/// Height of a stateful SHRINCS signature, in bytes, at most: 549 to 660
+/// depending on the leaf, plus the mandatory hash-type byte.
+const SIG_STATEFUL_MAX: usize = 661;
+/// A stateless SHRINCS signature, plus the hash-type byte.
+const SIG_STATELESS: usize = 5_778;
+
+/// Size of a varint, as consensus counts it.
+fn varint_len(n: usize) -> usize {
+    match n {
+        0..=0xfc => 1,
+        0xfd..=0xffff => 3,
+        0x1_0000..=0xffff_ffff => 5,
+        _ => 9,
+    }
+}
+
+/// Weight of a transaction whose witnesses are `witness_items` bytes per input,
+/// in total (count byte and lengths included). Exact except for the signature
+/// length, which is taken at its maximum — so the fee is at or above the rate
+/// asked for, never below.
+fn weight_with_witnesses(n_in: usize, outputs: &[TxOut], witness_items: &[usize]) -> usize {
+    let mut base = 4 + varint_len(n_in);
+    base += n_in * (32 + 4 + 1 + 4);
+    base += varint_len(outputs.len());
+    for o in outputs {
+        base += 8 + varint_len(o.script_pubkey.len()) + o.script_pubkey.len();
+    }
+    base += 4;
+    let witness: usize = witness_items.iter().map(|w| 1 + w).sum::<usize>();
+    base * 4 + witness + 2 // + marker and flag
+}
+
+/// Bytes a witness takes for one P2MR input: each item with its length prefix.
+fn witness_items_len(sig_len: usize, leaf: &[u8], cb: &[u8]) -> usize {
+    varint_len(sig_len)
+        + sig_len
+        + varint_len(leaf.len())
+        + leaf.len()
+        + varint_len(cb.len())
+        + cb.len()
+}
+
+/// Builds and signs a P2MR spend: one or more outputs received on the address of
+/// the Address tab, one payment, and change back to that address unless it would
+/// be dust. Signs once per input, so `inputs.len()` stateful counters are used.
 fn api_spend(ui: &Ui, v: &Value) -> Result<Value, String> {
     let name = key_name(v)?;
     let leaves = v
@@ -695,13 +739,7 @@ fn api_spend(ui: &Ui, v: &Value) -> Result<Value, String> {
     let tree = Tree::balanced(
         leaves
             .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                leaf_script(ui, l).map(|(ver, s)| {
-                    let _ = i;
-                    Tree::leaf_with_version(ver, s)
-                })
-            })
+            .map(|l| leaf_script(ui, l).map(|(ver, s)| Tree::leaf_with_version(ver, s)))
             .collect::<Result<Vec<_>, _>>()?,
     )
     .ok_or("could not build the tree")?;
@@ -723,109 +761,256 @@ fn api_spend(ui: &Ui, v: &Value) -> Result<Value, String> {
         .find(|(_, (ver, s))| *ver & 0xfe == 0xc2 && *s == wanted.as_slice())
         .map(|(i, (ver, s))| (i, *ver, s.to_vec()))
         .ok_or_else(|| format!("key `{name}` is not in any 0xc2 leaf of this tree"))?;
+    let cb = tree.control_blocks()?.swap_remove(idx);
 
-    let txid_hex = str_field(v, "txid")?.trim();
-    if txid_hex.len() != 64 || !txid_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("txid: 64 hex characters".into());
-    }
-    let vout: u32 = v
-        .get("vout")
-        .and_then(Value::as_u64)
-        .ok_or("missing field `vout`")? as u32;
-    let spent_sats: u64 = v
-        .get("sats")
-        .and_then(Value::as_u64)
-        .ok_or("missing field `sats`")?;
-    let dest = str_field(v, "dest")?.trim();
-    let dest_spk = if dest.bytes().all(|b| b.is_ascii_hexdigit()) && dest.len() % 2 == 0 {
-        hexd(dest)?
+    // What is spent. `inputs` (several outputs); the older single form still works.
+    let mut inputs: Vec<(String, u32, u64)> = Vec::new();
+    if let Some(list) = v.get("inputs").and_then(Value::as_array) {
+        if list.is_empty() {
+            return Err("inputs: give at least one".into());
+        }
+        for (i, o) in list.iter().enumerate() {
+            let txid = o
+                .get("txid")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("inputs[{i}]: missing txid"))?
+                .trim()
+                .to_string();
+            if txid.len() != 64 || !txid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("inputs[{i}].txid: 64 hex characters"));
+            }
+            let vout = o
+                .get("vout")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("inputs[{i}]: missing vout"))? as u32;
+            let sats = o
+                .get("sats")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("inputs[{i}]: missing sats"))?;
+            if sats == 0 {
+                return Err(format!("inputs[{i}].sats: must be positive"));
+            }
+            if inputs.iter().any(|(t, n, _)| *t == txid && *n == vout) {
+                return Err(format!("inputs[{i}]: the same output twice"));
+            }
+            inputs.push((txid, vout, sats));
+        }
     } else {
-        spk_from_address(dest)?
-    };
+        let txid = str_field(v, "txid")?.trim().to_string();
+        if txid.len() != 64 || !txid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("txid: 64 hex characters".into());
+        }
+        let vout = v
+            .get("vout")
+            .and_then(Value::as_u64)
+            .ok_or("missing field `vout`")? as u32;
+        let sats = v
+            .get("sats")
+            .and_then(Value::as_u64)
+            .ok_or("missing field `sats`")?;
+        inputs.push((txid, vout, sats));
+    }
+
+    // Where it goes, and how much.
+    let dest = str_field(v, "dest")?.trim();
+    let dest_spk =
+        if !dest.is_empty() && dest.bytes().all(|b| b.is_ascii_hexdigit()) && dest.len() % 2 == 0 {
+            hexd(dest)?
+        } else {
+            spk_from_address(dest)?
+        };
     if dest_spk.is_empty() || dest_spk[0] == 0x6a {
         return Err("destination: not a spendable script".into());
     }
-    let fee_sats: u64 = v.get("fee_sats").and_then(Value::as_u64).unwrap_or(2000);
-    let dest_sats = spent_sats
-        .checked_sub(fee_sats)
-        .ok_or("the fee is larger than the amount spent")?;
+    // Change goes back to the address of the Address tab unless told otherwise.
+    let change_spk = match v.get("change").and_then(Value::as_str).map(str::trim) {
+        Some(c) if !c.is_empty() && c.bytes().all(|b| b.is_ascii_hexdigit()) => hexd(c)?,
+        Some(c) if !c.is_empty() => spk_from_address(c)?,
+        _ => spk.clone(),
+    };
 
-    // The transaction: one P2MR input, one output, no change.
-    let mut txid_bytes = hexd(txid_hex)?;
-    txid_bytes.reverse(); // display order -> internal byte order
-    use bitcoin::hashes::Hash;
-    let txid = bitcoin::Txid::from_slice(&txid_bytes).unwrap();
-    let spent = vec![TxOut {
-        value: Amount::from_sat(spent_sats),
-        script_pubkey: ScriptBuf::from_bytes(spk.clone()),
+    let total_in: u64 = inputs.iter().map(|(_, _, s)| *s).sum();
+    let dest_sats: u64 = match v.get("dest_sats").and_then(Value::as_u64) {
+        Some(d) => d,
+        // Older callers sent everything but the fee.
+        None => match v.get("fee_sats").and_then(Value::as_u64) {
+            Some(f) if inputs.len() == 1 => total_in.saturating_sub(f),
+            _ => return Err("missing field `dest_sats`: how much to send".into()),
+        },
+    };
+    if dest_sats == 0 || dest_sats > total_in {
+        return Err(format!(
+            "dest_sats: send between 1 and {total_in} sat (the inputs total)"
+        ));
+    }
+
+    // Open the signer first: its state says how large the signatures will be,
+    // which is what the fee estimate needs.
+    let key_path = ui.keys_dir.join(format!("{name}.key"));
+    let last = last_counter([sk[64], sk[65]]).unwrap_or(0);
+    let mut signer =
+        Signer::open(sk, key_path.with_extension("state")).map_err(|e| format!("{e:?}"))?;
+    let first_state = signer.state();
+
+    // The fee: an exact amount, or a rate applied to a size taken at its maximum.
+    let fee_sats = match v.get("fee_sats").and_then(Value::as_u64) {
+        Some(f) => {
+            if f == 0 {
+                return Err("fee_sats: must be positive".into());
+            }
+            f
+        }
+        None => {
+            let rate: u64 = v.get("fee_rate").and_then(Value::as_u64).unwrap_or(2);
+            if rate == 0 {
+                return Err("fee_rate: must be at least 1 sat/vB".into());
+            }
+            // Estimate with the change output in place; it is only left out when
+            // the remainder would be dust, which makes the transaction smaller.
+            let out_full = vec![
+                TxOut {
+                    value: Amount::from_sat(dest_sats),
+                    script_pubkey: ScriptBuf::from_bytes(dest_spk.clone()),
+                },
+                TxOut {
+                    value: Amount::from_sat(1),
+                    script_pubkey: ScriptBuf::from_bytes(change_spk.clone()),
+                },
+            ];
+            let sig_max = match first_state {
+                SignerState::Next(_) => SIG_STATEFUL_MAX,
+                _ => SIG_STATELESS,
+            };
+            let w: Vec<usize> = (0..inputs.len())
+                .map(|_| witness_items_len(sig_max, &leaf_script, &cb))
+                .collect();
+            let weight = weight_with_witnesses(inputs.len(), &out_full, &w);
+            let vsize = weight.div_ceil(4) as u64;
+            rate * vsize
+        }
+    };
+    if fee_sats >= total_in - dest_sats + fee_sats && dest_sats + fee_sats > total_in {
+        return Err(format!(
+            "the fee ({fee_sats} sat) leaves nothing to send: the inputs hold {total_in} sat"
+        ));
+    }
+    if dest_sats + fee_sats > total_in {
+        return Err(format!(
+            "{dest_sats} sat to send plus {fee_sats} sat of fee exceed the {total_in} sat of the inputs"
+        ));
+    }
+    let mut change_sats = total_in - dest_sats - fee_sats;
+    let mut outputs = vec![TxOut {
+        value: Amount::from_sat(dest_sats),
+        script_pubkey: ScriptBuf::from_bytes(dest_spk.clone()),
     }];
+    let dust = shorproof::policy::dust_threshold(&TxOut {
+        value: Amount::ZERO,
+        script_pubkey: ScriptBuf::from_bytes(change_spk.clone()),
+    });
+    let dust_absorbed = change_sats > 0 && change_sats < dust;
+    if change_sats >= dust && change_sats > 0 {
+        outputs.push(TxOut {
+            value: Amount::from_sat(change_sats),
+            script_pubkey: ScriptBuf::from_bytes(change_spk.clone()),
+        });
+    } else if dust_absorbed {
+        change_sats = 0; // too small to exist: it becomes fee
+    }
+
+    // The transaction, one witness per input.
     let mut tx = Transaction {
         version: bitcoin::transaction::Version::TWO,
         lock_time: bitcoin::absolute::LockTime::ZERO,
-        input: vec![bitcoin::TxIn {
-            previous_output: bitcoin::OutPoint { txid, vout },
+        input: Vec::with_capacity(inputs.len()),
+        output: outputs,
+    };
+    for (txid_hex, vout, _) in &inputs {
+        let mut txid_bytes = hexd(txid_hex)?;
+        txid_bytes.reverse(); // display order -> internal byte order
+        use bitcoin::hashes::Hash;
+        let txid = bitcoin::Txid::from_slice(&txid_bytes).unwrap();
+        tx.input.push(bitcoin::TxIn {
+            previous_output: bitcoin::OutPoint { txid, vout: *vout },
             script_sig: ScriptBuf::new(),
             sequence: bitcoin::Sequence::MAX,
             witness: bitcoin::Witness::new(),
-        }],
-        output: vec![TxOut {
-            value: Amount::from_sat(dest_sats),
-            script_pubkey: ScriptBuf::from_bytes(dest_spk),
-        }],
-    };
+        });
+    }
+    let spent: Vec<TxOut> = inputs
+        .iter()
+        .map(|(_, _, s)| TxOut {
+            value: Amount::from_sat(*s),
+            script_pubkey: ScriptBuf::from_bytes(spk.clone()),
+        })
+        .collect();
 
+    // Sign: one stateful counter per input.
     let leaf_hash = Tree::leaf_with_version(leaf_version, leaf_script.clone()).hash();
     let spend = shorproof::sighash::TaprootSpend {
         annex_hash: None,
         script_path: Some((leaf_hash, 0xffff_ffff)),
     };
     let hash_type = shorproof::sighash::SIGHASH_ALL as u8;
-    let msg = {
-        let txdata = shorproof::sighash::TxData::new(&tx, spent.clone());
-        shorproof::sighash::taproot_sighash_with_key_version(
-            &tx,
-            0,
-            hash_type,
-            &spend,
-            shorproof::interpreter::P2MR_PQC_KEY_SHRINCS,
-            &txdata,
-        )
-        .ok_or("could not compute the sighash")?
-    };
+    let mut counters = Vec::new();
+    for i in 0..inputs.len() {
+        let msg = {
+            let txdata = shorproof::sighash::TxData::new(&tx, spent.clone());
+            shorproof::sighash::taproot_sighash_with_key_version(
+                &tx,
+                i,
+                hash_type,
+                &spend,
+                shorproof::interpreter::P2MR_PQC_KEY_SHRINCS,
+                &txdata,
+            )
+            .ok_or("could not compute the sighash")?
+        };
+        if let SignerState::Next(n) = signer.state() {
+            counters.push(Some(n));
+        } else {
+            counters.push(None);
+        }
+        let mut sig = signer.sign(&msg, b"").map_err(|e| format!("{e:?}"))?;
+        sig.push(hash_type);
+        tx.input[i].witness = bitcoin::Witness::from_slice(&[sig, leaf_script.clone(), cb.clone()]);
+    }
+    let state_after = signer.state();
 
-    // Sign: the state counter is consumed here, once.
-    let key_path = ui.keys_dir.join(format!("{name}.key"));
-    let last = last_counter([sk[64], sk[65]]).unwrap_or(0);
-    let mut signer =
-        Signer::open(sk, key_path.with_extension("state")).map_err(|e| format!("{e:?}"))?;
-    let before = signer.state();
-    let counter = match before {
-        SignerState::Next(n) => Some(n),
-        _ => None,
-    };
-    let mut sig = signer.sign(&msg, b"").map_err(|e| format!("{e:?}"))?;
-    sig.push(hash_type);
-    let sig_bytes = sig.len();
-
-    let cb = tree.control_blocks()?.swap_remove(idx);
-    tx.input[0].witness = bitcoin::Witness::from_slice(&[sig, leaf_script, cb]);
-
-    // shorproof itself must accept what it just built.
+    // shorproof must accept what it just built — consensus first, then the
+    // relay rules, so the node will not refuse it either.
     let flags = flags::MANDATORY | flags::P2MR | flags::SHRINCSNET;
     shorproof::verify_transaction(&tx, &spent, flags)
         .map_err(|e| format!("shorproof rejects its own spend: {e}"))?;
+    shorproof::policy::check(&tx, &spent, true, false)
+        .map_err(|e| format!("the SHRINCSnet relay policy would refuse it: {e:?}"))?;
+
     let raw = bitcoin::consensus::serialize(&tx);
+    let vsize = tx.vsize() as u64;
+    let real_fee = total_in - dest_sats - change_sats;
     Ok(json!({
         "tx_hex": hexe(&raw),
         "txid": tx.compute_txid().to_string(),
         "bytes": raw.len(),
-        "vsize": tx.vsize(),
-        "fee_sats": fee_sats,
+        "vsize": vsize,
+        "fee_sats": real_fee,
+        "fee_rate": if vsize == 0 { 0.0 } else { (real_fee as f64 / vsize as f64 * 100.0).round() / 100.0 },
         "sent_sats": dest_sats,
-        "signature_bytes": sig_bytes,
+        "change_sats": change_sats,
+        "dust_absorbed": dust_absorbed,
+        "inputs": inputs.len(),
+        "input_sats": total_in,
+        "signature_bytes": SIG_STATEFUL_MAX.min(SIG_STATELESS),
         "leaf": idx,
-        "counter": counter,
-        "state": state_json(signer.state(), last),
+        // Stateless signatures are 10× larger: the page says so, and it is why
+        // the estimated fee can look large.
+        "signatures": match first_state {
+            SignerState::Next(_) => "stateful",
+            _ => "stateless",
+        },
+        "counters": counters,
+        "state": state_json(state_after, last),
+        "state_before": state_json(first_state, last),
         "script_pubkey": hexe(&spk),
         "can_broadcast": ui.node_datadir.is_some(),
     }))
