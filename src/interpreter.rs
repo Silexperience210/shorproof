@@ -106,6 +106,9 @@ pub struct ExecData {
     pub tapleaf_hash: Option<[u8; 32]>,
     pub annex_hash: Option<[u8; 32]>,
     pub validation_weight_left: Option<i64>,
+    /// Largest stack element and largest push allowed in this script: 520 by
+    /// default, 6 000 in a tapscript that contains `OP_CHECKSHRINCS*`.
+    pub max_element_size: usize,
 }
 
 impl Default for ExecData {
@@ -115,6 +118,7 @@ impl Default for ExecData {
             tapleaf_hash: None,
             annex_hash: None,
             validation_weight_left: None,
+            max_element_size: MAX_SCRIPT_ELEMENT_SIZE,
         }
     }
 }
@@ -493,6 +497,101 @@ fn eval_checksig_pre_tapscript(
         return Err(ScriptError::SigNullFail);
     }
     Ok(success)
+}
+
+/// `bip-checkshrincs` charges by the kind of signature, not a flat 500: this is
+/// what `bitcoin-hashcover/bitcoin` @ `p2mr-checkshrincs` actually uses
+/// (`VALIDATION_WEIGHT_SHRINCS_STATEFUL` / `_STATELESS`), which its own BIP text
+/// still calls "500 (provisional)".
+pub const SHRINCS_WEIGHT_STATEFUL: i64 = 75;
+pub const SHRINCS_WEIGHT_STATELESS: i64 = 750;
+/// Largest stack element, and largest push, in a tapscript that contains
+/// `OP_CHECKSHRINCS*`.
+pub const MAX_SHRINCS_ELEMENT_SIZE: usize = 6_000;
+/// Indicator byte of a stateless SHRINCS signature.
+pub const SHRINCS_STATELESS_INDICATOR: u8 = 255;
+/// `key_version` a tapscript SHRINCS key signs with (`bip-checkshrincs`).
+pub const CHECKSHRINCS_KEY_VERSION: u8 = 0x03;
+/// Context string the SHRINCS signature commits to in tapscript.
+pub const CHECKSHRINCS_CONTEXT: &[u8] = b"bitcoin/tapscript";
+
+fn consume_weight(execdata: &mut ExecData, units: i64) -> Res {
+    let w = execdata
+        .validation_weight_left
+        .as_mut()
+        .expect("validation weight initialised for tapscript");
+    *w -= units;
+    if *w < 0 {
+        return Err(ScriptError::TapscriptValidationWeight);
+    }
+    Ok(())
+}
+
+/// Length implied by a SHRINCS indicator byte, as `bip-checkshrincs` restates
+/// `shrincs_verify`'s rule: `None` when the byte cannot start a signature.
+fn shrincs_signature_len(sig: &[u8]) -> Option<usize> {
+    let &b = sig.first()?;
+    if b == 255 {
+        return Some(5_777); // stateless
+    }
+    let d = 255usize - b as usize;
+    Some(1 + 16 + d.min(64).div_ceil(8) + 2 + 512 + 16 * d)
+}
+
+/// `OP_CHECKSHRINCS` core, steps 1 to 8 of the proposal. `Ok(None)` means "push
+/// the empty vector" (an empty signature), `Ok(Some(true))` "push 0x01".
+fn eval_checkshrincs(
+    sig: &[u8],
+    pubkey: &[u8],
+    execdata: &mut ExecData,
+    flags: Flags,
+    checker: &Checker,
+) -> Result<Option<bool>, ScriptError> {
+    // Their order: an upgradable key size first, then the empty key, then the
+    // charge — only a 48-byte SHRINCS key is charged, and the indicator byte
+    // decides how much.
+    let success = !sig.is_empty();
+    if pubkey.is_empty() {
+        return Err(ScriptError::PubkeyType);
+    }
+    if pubkey.len() != 48 {
+        if flags & flags::DISCOURAGE_UPGRADABLE_PUBKEYTYPE != 0 {
+            return Err(ScriptError::DiscourageUpgradablePubkeyType);
+        }
+        // Unknown key type, no charge: an upgrade hook that still reports the
+        // empty signature as false, as their EvalCheckShrincs does.
+        return Ok(if success { Some(true) } else { None });
+    }
+    if !success {
+        return Ok(None); // empty signature: soft false, nothing charged
+    }
+    let units = if sig[0] == SHRINCS_STATELESS_INDICATOR {
+        SHRINCS_WEIGHT_STATELESS
+    } else {
+        SHRINCS_WEIGHT_STATEFUL
+    };
+    consume_weight(execdata, units)?;
+    let Some(s) = shrincs_signature_len(sig) else {
+        return Err(ScriptError::SchnorrSigSize);
+    };
+    let (hash_type, sig) = if sig.len() == s {
+        (0u8, sig)
+    } else if sig.len() == s + 1 {
+        let ht = sig[s];
+        if ht == 0 {
+            return Err(ScriptError::SchnorrSigHashtype);
+        }
+        (ht, &sig[..s])
+    } else {
+        return Err(ScriptError::SchnorrSigSize);
+    };
+    let msg = checker
+        .mux_sighash(hash_type, CHECKSHRINCS_KEY_VERSION, execdata)
+        .ok_or(ScriptError::SchnorrSigHashtype)?;
+    if !crate::shrincs::verify(&msg, sig, CHECKSHRINCS_CONTEXT, pubkey) {
+        return Err(ScriptError::SigNullFail);
+    }
+    Ok(Some(true))
 }
 
 fn consume_validation_weight(execdata: &mut ExecData) -> Res {
@@ -987,7 +1086,7 @@ pub fn eval_script(
             return Err(ScriptError::BadOpcode);
         };
         let opcode = ins.opcode;
-        if ins.data.len() > sigversion.max_element_size() {
+        if ins.data.len() > execdata.max_element_size {
             return Err(ScriptError::PushSize);
         }
         if pre_tapscript && opcode > OP_16 {
@@ -1389,6 +1488,42 @@ pub fn eval_script(
                     }
                 }
 
+                OP_CHECKSHRINCS | OP_CHECKSHRINCSVERIFY | OP_CHECKSHRINCSADD
+                    if flags & flags::CHECKSHRINCS != 0 && sigversion == SigVersion::Tapscript =>
+                {
+                    // hashcover `bip-checkshrincs`: the three opcodes carved out
+                    // of OP_SUCCESS210-212. With the flag off they are still
+                    // OP_SUCCESSx and never reach this match.
+                    let add = opcode == OP_CHECKSHRINCSADD;
+                    need(stack, if add { 3 } else { 2 })?;
+                    let (sig, n, pubkey) = if add {
+                        (
+                            top(stack, 3).clone(),
+                            num(top(stack, 2), require_minimal)?.0,
+                            top(stack, 1).clone(),
+                        )
+                    } else {
+                        (top(stack, 2).clone(), 0, top(stack, 1).clone())
+                    };
+                    let r = eval_checkshrincs(&sig, &pubkey, execdata, flags, checker)?;
+                    stack.truncate(stack.len() - if add { 3 } else { 2 });
+                    let pushed = match r {
+                        None if add => Some(n),
+                        None => None,
+                        Some(true) if add => Some(n + 1),
+                        Some(true) => Some(1),
+                        Some(false) => Some(0),
+                    };
+                    match (opcode, pushed) {
+                        (OP_CHECKSHRINCSVERIFY, Some(0)) | (OP_CHECKSHRINCSVERIFY, None) => {
+                            return Err(ScriptError::SigNullFail);
+                        }
+                        (OP_CHECKSHRINCSVERIFY, _) => {}
+                        (_, Some(v)) => stack.push(ScriptNum(v).to_vch()),
+                        (_, None) => stack.push(Vec::new()),
+                    }
+                }
+
                 OP_CHECKSIGADD => {
                     if pre_tapscript {
                         return Err(ScriptError::BadOpcode);
@@ -1582,6 +1717,7 @@ fn execute_witness_script(
 ) -> Res {
     let mut stack: Stack = stack_in.to_vec();
 
+    let mut has_checkshrincs = false;
     if sigversion.is_tapscript_like() {
         // OP_SUCCESSx processing overrides everything, including stack element size limits.
         let mut pc = 0usize;
@@ -1591,7 +1727,19 @@ fn execute_witness_script(
             };
             if is_op_success(ins.opcode) {
                 let pq_leaf = matches!(sigversion, SigVersion::P2mrPqc | SigVersion::P2mrEcc);
-                if ins.opcode == OP_CHECKSIGFROMSTACK && pq_leaf && flags & flags::CSFS_PQ != 0 {
+                if matches!(
+                    ins.opcode,
+                    OP_CHECKSHRINCS | OP_CHECKSHRINCSVERIFY | OP_CHECKSHRINCSADD
+                ) && sigversion == SigVersion::Tapscript
+                    && flags & flags::CHECKSHRINCS != 0
+                {
+                    // Real opcodes now, not OP_SUCCESSx: keep scanning, and
+                    // remember that the large-element rules apply to this script.
+                    has_checkshrincs = true;
+                } else if ins.opcode == OP_CHECKSIGFROMSTACK
+                    && pq_leaf
+                    && flags & flags::CSFS_PQ != 0
+                {
                     // Post-quantum CSFS active: a real opcode, keep scanning.
                 } else if ins.opcode == OP_CHECKSIGFROMSTACK && sigversion == SigVersion::Tapscript
                 {
@@ -1614,10 +1762,16 @@ fn execute_witness_script(
         }
     }
 
-    if stack
-        .iter()
-        .any(|e| e.len() > sigversion.max_element_size())
-    {
+    // `bip-checkshrincs`: a tapscript that contains OP_CHECKSHRINCS* lifts the
+    // 520-byte limit on *initial* stack elements, because they can only be
+    // consumed, never produced (rule 6 below checks what is left at the end).
+    let element_limit = if has_checkshrincs {
+        MAX_SHRINCS_ELEMENT_SIZE
+    } else {
+        sigversion.max_element_size()
+    };
+    execdata.max_element_size = element_limit;
+    if stack.iter().any(|e| e.len() > element_limit) {
         return Err(ScriptError::PushSize);
     }
 
@@ -1634,6 +1788,7 @@ fn execute_witness_script(
     if stack.len() != 1 {
         return Err(ScriptError::CleanStack);
     }
+
     if !cast_to_bool(&stack[0]) {
         return Err(ScriptError::EvalFalse);
     }

@@ -10,6 +10,7 @@ bip348 = true       # OP_CHECKSIGFROMSTACK
 bip360 = true       # P2MR outputs (no key path: nothing exposed to Shor)
 checksigmux = true  # leaf 0xc2 in P2MR: flagged public keys, 0x02 = Schnorr
 shrincs = true      # SHRINCS post-quantum signatures (flag byte 0x01, EXPERIMENTAL cost)
+checkshrincs = true # Hashcover bip-checkshrincs: OP_CHECKSHRINCS* in tapscript (draft)
 # Alternative to checksigmux/shrincs: the SHRINCSnet dialect (SHRINCS, P-521,
 # hybrids, Tripwire), as run on https://shrincsnet.com. Not both.
 # shrincsnet = true
@@ -21,3 +22,4 @@ bip348 = 0
 bip360 = 0
 checksigmux = 0
 shrincs = 0
+checkshrincs = 0

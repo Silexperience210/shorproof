@@ -54,6 +54,9 @@ pub struct Forks {
     /// in SHRINCSnet leaves. Requires `shrincsnet`.
     #[serde(default)]
     pub csfs_pq: bool,
+    /// hashcover `bip-checkshrincs`: `OP_CHECKSHRINCS*` in tapscript (0xc0).
+    #[serde(default)]
+    pub checkshrincs: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -73,6 +76,8 @@ pub struct Activation {
     pub shrincsnet: u32,
     #[serde(default)]
     pub csfs_pq: u32,
+    #[serde(default)]
+    pub checkshrincs: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -144,6 +149,9 @@ impl Config {
         if self.forks.csfs_pq && height >= self.activation.csfs_pq {
             f |= flags::CSFS_PQ;
         }
+        if self.forks.checkshrincs && height >= self.activation.checkshrincs {
+            f |= flags::CHECKSHRINCS;
+        }
         f
     }
 
@@ -164,6 +172,13 @@ impl Config {
             w.push(
                 "SHRINCS: the draft leaves the scheme flag byte and the validation cost open; \
                  the values here are shorproof's (see README, \"Design choices\").",
+            );
+        }
+        if self.forks.checkshrincs && height >= self.activation.checkshrincs {
+            w.push(
+                "checkshrincs: this dialect follows Hashcover's draft (bip-checkshrincs) and \
+                 its branch, whose code and text disagree on the validation weight (75/750 in \
+                 the code, \"500 provisional\" in the BIP) and on the large-element rule.",
             );
         }
         if self.forks.shrincsnet && height >= self.activation.shrincsnet {

@@ -73,6 +73,9 @@ pub const P2MR_ECC_DISABLED: Flags = 1 << 31;
 /// activation 0xcc stays OP_SUCCESS204 there. Requires [`SHRINCSNET`].
 pub const CSFS_PQ: Flags = 1 << 32;
 
+/// Hashcover's `OP_CHECKSHRINCS*` in tapscript (bip-checkshrincs).
+pub const CHECKSHRINCS: Flags = 1 << 33;
+
 /// Name ↔ flag table (names as used in Core's JSON vectors).
 pub const NAMES: &[(&str, Flags)] = &[
     ("P2SH", P2SH),
@@ -123,6 +126,7 @@ pub const NAMES: &[(&str, Flags)] = &[
     ("SHRINCSNET", SHRINCSNET),
     ("P2MR_ECC_DISABLED", P2MR_ECC_DISABLED),
     ("CSFS_PQ", CSFS_PQ),
+    ("CHECKSHRINCS", CHECKSHRINCS),
 ];
 
 /// Parse a comma-separated flag list (`"P2SH,WITNESS"`, `"NONE"` or `""`).

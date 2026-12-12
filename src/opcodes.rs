@@ -112,6 +112,12 @@ pub const OP_CHECKSIGADD: u8 = 0xba;
 /// BIP-348 re-purposes OP_SUCCESS204 (tapscript only).
 pub const OP_CHECKSIGFROMSTACK: u8 = 0xcc;
 
+/// Hashcover `bip-checkshrincs`: three opcodes carved out of `OP_SUCCESS210`-`212`,
+/// tapscript only.
+pub const OP_CHECKSHRINCS: u8 = 0xd2;
+pub const OP_CHECKSHRINCSVERIFY: u8 = 0xd3;
+pub const OP_CHECKSHRINCSADD: u8 = 0xd4;
+
 pub const OP_INVALIDOPCODE: u8 = 0xff;
 
 /// Name used by Bitcoin Core's `GetOpName` (and accepted by the test-vector parser).
@@ -215,6 +221,9 @@ pub fn op_name(op: u8) -> Option<&'static str> {
         OP_NOP10 => "OP_NOP10",
         OP_CHECKSIGADD => "OP_CHECKSIGADD",
         OP_CHECKSIGFROMSTACK => "OP_CHECKSIGFROMSTACK",
+        OP_CHECKSHRINCS => "OP_CHECKSHRINCS",
+        OP_CHECKSHRINCSVERIFY => "OP_CHECKSHRINCSVERIFY",
+        OP_CHECKSHRINCSADD => "OP_CHECKSHRINCSADD",
         OP_INVALIDOPCODE => "OP_INVALIDOPCODE",
         _ => return None,
     })
