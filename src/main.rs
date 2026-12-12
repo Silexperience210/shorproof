@@ -12,6 +12,7 @@
 //! shorproof shrincs-sign --key KEYFILE --state FILE (--msg <hex> | --msg-file FILE)
 //!              [--ctx <hex> | --ctx-file FILE]
 //! shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR] [--token-file FILE]
+//!              [--node-datadir DIR]
 //! shorproof node [--connect HOST:PORT]... [--data-dir DIR] [--import FILE]...
 //!              [--reverify] [--exit-when-synced] [--offline]
 //! ```
@@ -54,7 +55,9 @@ USAGE:
   shorproof shrincs-sign --key KEYFILE --state FILE (--msg <hex> | --msg-file FILE)
                    [--ctx <hex> | --ctx-file FILE]  (signs, managing the state counter)
 
-  shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR] [--token-file FILE]  (local web interface in your browser)
+  shorproof ui [--listen 127.0.0.1:8521] [--data-dir DIR] [--token-file FILE]
+                   [--node-datadir DIR]  (local web interface; --node-datadir lets it relay
+                   a spend through a local SHRINCSnet node)
   shorproof node [--connect HOST:PORT]... [--data-dir DIR] [--import FILE]...
                    [--reverify] [--exit-when-synced] [--offline]
                    (validating SHRINCSnet node: downloads and checks every block;

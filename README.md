@@ -422,6 +422,7 @@ runs the P2P node.
 
 ```
 $ shorproof ui                                  # graphical interface in your browser
+$ shorproof ui --token-file ~/.shorproof/ui.token --node-datadir ~/.shorproof/shrincsnet  # as a service, able to relay a spend
 $ shorproof node                                # validating SHRINCSnet node (P2P)
 $ shorproof shrincs-keygen --depth 8 --key-out k.key --state k.state   # EXPERIMENTAL post-quantum key + c2 leaf + state file
 $ shorproof shrincs-sign --key k.key --state k.state --msg <hex>   # stateful while it is safe, then stateless
