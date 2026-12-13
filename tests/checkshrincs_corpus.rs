@@ -18,6 +18,7 @@ use bitcoin::{Transaction, TxOut};
 use serde_json::Value;
 
 use shorproof::flags::{self, Flags};
+use shorproof::{ScriptError, VerifyError};
 
 fn h(s: &str) -> Vec<u8> {
     hex::decode(s).unwrap_or_else(|e| panic!("{s}: {e}"))
@@ -71,6 +72,44 @@ fn case_tx(c: &Value, body: &Value) -> (Transaction, Vec<TxOut>) {
     (tx, prevouts)
 }
 
+/// Hashcover's `ScriptErrorString` text -> this engine's error. Hashcover's unit
+/// test compares the error of every rejected case exactly (commit a076dbd7,
+/// 2026-12-12: "Invalid SHRINCS signature" is a prefix of the size and
+/// hash-type messages, so a substring match let the wrong reason pass). Here
+/// too a rejection only counts when it is rejected for the listed reason.
+fn hashcover_error(s: &str) -> Option<ScriptError> {
+    use ScriptError as E;
+    Some(match s {
+        "Empty public key in tapscript" => E::TapscriptEmptyPubkey,
+        "Invalid SHRINCS signature" => E::ShrincsSig,
+        "Invalid SHRINCS signature size" => E::ShrincsSigSize,
+        "Invalid SHRINCS signature hash type" => E::ShrincsSigHashtype,
+        "Script failed an OP_CHECKSHRINCSVERIFY operation" => E::CheckShrincsVerify,
+        "Invalid Schnorr signature" => E::SchnorrSig,
+        "Invalid Taproot control block size" => E::TaprootWrongControlSize,
+        "Push value size limit exceeded" => E::PushSize,
+        "Script evaluated without error but finished with a false/empty top stack element" => {
+            E::EvalFalse
+        }
+        "Stack size limit exceeded" => E::StackSize,
+        "Stack size must be exactly one after execution" => E::CleanStack,
+        "The lowest bit of the first byte of a P2MR control block must be set" => {
+            E::P2mrInvalidControlByte
+        }
+        "Too much signature validation relative to witness weight" => E::TapscriptValidationWeight,
+        "Witness program hash mismatch" => E::WitnessProgramMismatch,
+        _ => return None,
+    })
+}
+
+/// The script error of a rejected spend, if script validation is what failed.
+fn script_error(tx: &Transaction, spent: &[TxOut], f: Flags) -> Option<ScriptError> {
+    match shorproof::verify_transaction(tx, spent, f) {
+        Err(VerifyError::Script { error, .. }) => Some(error),
+        _ => None,
+    }
+}
+
 /// The verdict of the engine for one case, as a bool.
 fn verdict(tx: &Transaction, spent: &[TxOut], f: Flags) -> Result<(), String> {
     shorproof::verify_transaction(tx, spent, f)
@@ -116,6 +155,36 @@ fn hashcover_corpus() {
         // A case whose scriptSig/witness we must apply: the transaction in the
         // file already carries them.
         let (tx, spent) = case_tx(c, body);
+        // A rejection counts only for the listed reason, and (as in Hashcover's
+        // test) also without the deployments the case does not require.
+        let listed = c["error"].as_str().unwrap_or("");
+        let wrong_reason = if expect_ok {
+            None
+        } else {
+            let want = hashcover_error(listed);
+            let got = script_error(&tx, &spent, f);
+            let deployments = flags::P2MR | flags::CHECKSHRINCS;
+            let mut required: Flags = 0;
+            for name in c["requires"].as_array().into_iter().flatten() {
+                required |= parse_flags(name.as_str().unwrap()).0;
+            }
+            let got_required = script_error(&tx, &spent, f & !(deployments & !required));
+            if want.is_none() || got != want || got_required != want {
+                Some(format!(
+                    "listed {listed:?}; this engine: {got:?}, with only the required deployments: {got_required:?}"
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some(why) = wrong_reason {
+            entry[1] += 1;
+            wrong.push((
+                format!("{requires}: {} — rejected for another reason", c["comment"]),
+                why,
+            ));
+            continue;
+        }
         match verdict(&tx, &spent, f) {
             Ok(()) if expect_ok => entry[0] += 1,
             Err(_) if !expect_ok => entry[0] += 1,

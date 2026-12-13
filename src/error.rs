@@ -53,12 +53,12 @@ pub enum ScriptError {
     TapscriptValidationWeight,
     TapscriptCheckMultisig,
     TapscriptMinimalIf,
+    /// BIP-342: an empty public key in OP_CHECKSIG(VERIFY/ADD) (Core: TAPSCRIPT_EMPTY_PUBKEY).
+    TapscriptEmptyPubkey,
     OpCodeSeparator,
     SigFindAndDelete,
     /// BIP-119: the template hash on the stack does not match the spending transaction.
     TemplateMismatch,
-    /// BIP-360: fewer than two witness elements (annex excluded).
-    P2mrWitnessTooShort,
     /// BIP-360: the low bit of the control byte must be 1.
     P2mrInvalidControlByte,
     /// CHECKSIGMUX (leaf 0xc2): the trailing hash_type byte is 0x00 or not a BIP-341 value.
@@ -67,6 +67,12 @@ pub enum ScriptError {
     MuxSig,
     /// SHRINCSnet: a PQC key of a known type (0x01/0x03/0x07) with the wrong size.
     P2mrPubkeySize,
+    /// bip-checkshrincs: a signature that is neither a stateful nor the stateless size.
+    ShrincsSigSize,
+    /// bip-checkshrincs: a trailing hash_type byte of 0x00 or not a BIP-341 value.
+    ShrincsSigHashtype,
+    /// bip-checkshrincs: OP_CHECKSHRINCSVERIFY left false (empty signature).
+    CheckShrincsVerify,
     /// SHRINCSnet: signature size impossible for the type of the public key.
     P2mrSigSize,
     /// SHRINCSnet: the secp256k1 part of a hybrid signature is invalid.
@@ -135,14 +141,17 @@ impl ScriptError {
             TapscriptValidationWeight => "TAPSCRIPT_VALIDATION_WEIGHT",
             TapscriptCheckMultisig => "TAPSCRIPT_CHECKMULTISIG",
             TapscriptMinimalIf => "TAPSCRIPT_MINIMALIF",
+            TapscriptEmptyPubkey => "TAPSCRIPT_EMPTY_PUBKEY",
             OpCodeSeparator => "OP_CODESEPARATOR",
             SigFindAndDelete => "SIG_FINDANDDELETE",
             TemplateMismatch => "TEMPLATE_MISMATCH",
-            P2mrWitnessTooShort => "P2MR_WITNESS_TOO_SHORT",
             P2mrInvalidControlByte => "P2MR_INVALID_CONTROL_BYTE",
             MuxSigHashtype => "MUX_SIG_HASHTYPE",
             MuxSig => "MUX_SIG",
             P2mrPubkeySize => "P2MR_PUBKEY_SIZE",
+            ShrincsSigSize => "SHRINCS_SIG_SIZE",
+            ShrincsSigHashtype => "SHRINCS_SIG_HASHTYPE",
+            CheckShrincsVerify => "CHECKSHRINCSVERIFY",
             P2mrSigSize => "P2MR_SIG_SIZE",
             P2mrSecp256k1Sig => "P2MR_SECP256K1_SIG",
             P521Sig => "P521_SIG",
@@ -210,14 +219,17 @@ const ALL: &[ScriptError] = {
         TapscriptValidationWeight,
         TapscriptCheckMultisig,
         TapscriptMinimalIf,
+        TapscriptEmptyPubkey,
         OpCodeSeparator,
         SigFindAndDelete,
         TemplateMismatch,
-        P2mrWitnessTooShort,
         P2mrInvalidControlByte,
         MuxSigHashtype,
         MuxSig,
         P2mrPubkeySize,
+        ShrincsSigSize,
+        ShrincsSigHashtype,
+        CheckShrincsVerify,
         P2mrSigSize,
         P2mrSecp256k1Sig,
         P521Sig,

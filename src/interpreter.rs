@@ -552,7 +552,7 @@ fn eval_checkshrincs(
     // decides how much.
     let success = !sig.is_empty();
     if pubkey.is_empty() {
-        return Err(ScriptError::PubkeyType);
+        return Err(ScriptError::TapscriptEmptyPubkey);
     }
     if pubkey.len() != 48 {
         if flags & flags::DISCOURAGE_UPGRADABLE_PUBKEYTYPE != 0 {
@@ -572,24 +572,24 @@ fn eval_checkshrincs(
     };
     consume_weight(execdata, units)?;
     let Some(s) = shrincs_signature_len(sig) else {
-        return Err(ScriptError::SchnorrSigSize);
+        return Err(ScriptError::ShrincsSigSize);
     };
     let (hash_type, sig) = if sig.len() == s {
         (0u8, sig)
     } else if sig.len() == s + 1 {
         let ht = sig[s];
         if ht == 0 {
-            return Err(ScriptError::SchnorrSigHashtype);
+            return Err(ScriptError::ShrincsSigHashtype);
         }
         (ht, &sig[..s])
     } else {
-        return Err(ScriptError::SchnorrSigSize);
+        return Err(ScriptError::ShrincsSigSize);
     };
     let msg = checker
         .mux_sighash(hash_type, CHECKSHRINCS_KEY_VERSION, execdata)
-        .ok_or(ScriptError::SchnorrSigHashtype)?;
+        .ok_or(ScriptError::ShrincsSigHashtype)?;
     if !crate::shrincs::verify(&msg, sig, CHECKSHRINCS_CONTEXT, pubkey) {
-        return Err(ScriptError::SigNullFail);
+        return Err(ScriptError::ShrincsSig);
     }
     Ok(Some(true))
 }
@@ -618,7 +618,7 @@ fn eval_checksig_tapscript(
         consume_validation_weight(execdata)?;
     }
     if pubkey.is_empty() {
-        return Err(ScriptError::PubkeyType);
+        return Err(ScriptError::TapscriptEmptyPubkey);
     } else if pubkey.len() == 32 {
         if success {
             checker.check_schnorr_signature(sig, pubkey, SigVersion::Tapscript, execdata)?;
@@ -1516,7 +1516,7 @@ pub fn eval_script(
                     };
                     match (opcode, pushed) {
                         (OP_CHECKSHRINCSVERIFY, Some(0)) | (OP_CHECKSHRINCSVERIFY, None) => {
-                            return Err(ScriptError::SigNullFail);
+                            return Err(ScriptError::CheckShrincsVerify);
                         }
                         (OP_CHECKSHRINCSVERIFY, _) => {}
                         (_, Some(v)) => stack.push(ScriptNum(v).to_vch()),
@@ -1887,15 +1887,17 @@ fn verify_p2mr(
     if witness.is_empty() {
         return Err(ScriptError::WitnessProgramWitnessEmpty);
     }
+    // BIP 360 names no error; Core's convention for a witness program spent with
+    // too few elements (segwit v0, and Hashcover's P2MR) is WITNESS_PROGRAM_MISMATCH.
     if witness.len() < 2 {
-        return Err(ScriptError::P2mrWitnessTooShort);
+        return Err(ScriptError::WitnessProgramMismatch);
     }
     // "Fail if the witness stack has exactly two elements and the first byte of
     //  the last element is 0x50."
     let mut stack: &[Valtype] = witness;
     if is_annex(&stack[stack.len() - 1]) {
         if stack.len() == 2 {
-            return Err(ScriptError::P2mrWitnessTooShort);
+            return Err(ScriptError::WitnessProgramMismatch);
         }
         let mut ser = Vec::new();
         sighash::ser_string(&mut ser, &stack[stack.len() - 1]);

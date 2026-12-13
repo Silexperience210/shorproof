@@ -211,7 +211,7 @@ fn bip360_invalid_spends() {
         "p2mr_spend_tampered_merkle_path" => E::WitnessProgramMismatch,
         "p2mr_spend_control_byte_low_bit_zero" => E::P2mrInvalidControlByte,
         "p2mr_spend_single_witness_element" | "p2mr_spend_two_elements_ending_in_annex" => {
-            E::P2mrWitnessTooShort
+            E::WitnessProgramMismatch
         }
         "p2mr_spend_control_block_too_deep"
         | "p2mr_spend_empty_control_block"
