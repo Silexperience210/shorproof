@@ -238,6 +238,7 @@ to be discussed.
 | BIP-119 `ctvhash.json` | 400 | bitcoin/bips |
 | BIP-340 vectors through `OP_CHECKSIGFROMSTACK` | 19 | bitcoin/bips |
 | Bitcoin Inquisition 29.x `script_tests` / `tx_valid` / `tx_invalid` | 1 208 / 143 / 105 | Inquisition |
+| **`bitcoin-hashcover/shrincs-native` corpus**: 21 vectors accepted, then their negative harness ported as-is — 565 altered signatures, public keys, messages and contexts, plus 5 malformed API inputs, all rejected | 591 checks | shrincs-native @ `60891bd4` |
 
 **SHRINCS without running the reference.** The SHRINCS repository publishes
 only the SHA-256 fingerprints of its vector files. shorproof's Rust SHRINCS,
@@ -245,6 +246,19 @@ written from the specification, regenerates both files (same inputs, same CSV
 format) and gets **exactly the published fingerprints**. That means its key
 generation, both signing paths and its encoding are bit-for-bit identical to
 the reference, and its own verifier accepts all of them.
+
+**Rejecting what must be rejected.** The SHRINCS vectors above are all *valid*
+signatures: they show the verifier accepts. `bitcoin-hashcover/shrincs-native`
+publishes a corpus with a negative harness — bytes flipped at critical
+positions of the signature, a signature truncated by one byte then extended by
+one, `pk_seed` / `sl_root` / `sf_root` altered, message and context changed,
+48-byte public keys turned into 47 and 49, a 256-byte context, an empty
+signature, a leaf index outside the tree. The harness is ported as-is
+(`tests/shrincs_native_corpus.rs`) and counts **591 checks**, the exact total
+shrincs-native reports for its own suite: 21 valid vectors accepted (10
+stateful, 11 stateless), 565 alterations rejected, 5 malformed inputs
+rejected. Both implementations therefore reject the same inputs, item for
+item.
 
 **Mutation testing.** Bugs are injected on purpose to prove the tests would
 notice. All of them were caught:
@@ -321,6 +335,30 @@ shorproof for script validation. All 225 floresta-chain tests pass, including
 full validation of **mainnet blocks 866,342 (7,972 inputs) and 367,891
 (20,817 inputs)**. Script flags are 64 bits wide there, so `csfs_pq` is
 enforced inside Floresta too (a test checks it).
+
+## Verification cost
+
+What a verifier costs decides whether a quantum-safe output is usable at all.
+Measured on an **Intel i7-8750H** (2018, AVX2, no SHA-NI), pinned to core 2,
+median of 200 samples — the same machine, the same minute, the methodology of
+shrincs-native's own `bench_verify`:
+
+| Implementation | Stateful (548 B) | Stateless (5 777 B) |
+|---|---:|---:|
+| shorproof (Rust) | 72.9 µs | 449 µs |
+| shrincs-native `scalar` (C11) | 69.3 µs | 454 µs |
+| shrincs-native `avx2` (assembly) | 13.2 µs | 88.3 µs |
+
+The portable Rust verifier holds its own against shrincs-native's portable C
+(5% slower stateful, 1% faster stateless). The 5× gap to their `avx2` backend
+is vectorised SHA-256 (8 chains per YMM register) — a separate piece of work,
+not a difference in the algorithm. On a Zen 5 core with AVX-512 and SHA-NI
+they publish 1.73 µs and 11.98 µs, faster than `libsecp256k1`'s BIP-340
+Schnorr verification (21.8 µs) for the stateful case.
+
+Reproduce with `taskset -c 2 cargo run --release --example shrincs_verify_bench`
+and, on the other side, `make all && ./build/bench_verify --backend avx2 --core 2`
+in a clone of [shrincs-native](https://github.com/bitcoin-hashcover/shrincs-native).
 
 ## Design choices and open questions
 
